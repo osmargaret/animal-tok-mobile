@@ -14,6 +14,7 @@ import {
   StatusBar,
   ActivityIndicator,
   Modal,
+  Linking,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -594,7 +595,23 @@ export default function ExploreScreen() {
     }
   }, [routeParams.initialTab, routeParams.initialMarketSub, routeParams.focusEventId, eventsList]);
 
-  const handleOpenPromotedAd = (ad: any) => {
+  const getExploreAdThumbnail = (ad: any): string => {
+    const raw = String(ad?.mediaUrl || "").trim();
+    const isVideoUrl = ad?.adType === "video" || /\.(mp4|mov|m4v|webm)(\?.*)?$/i.test(raw);
+    const isAudioUrl = ad?.adType === "audio" || /\.(mp3|wav|m4a|aac)(\?.*)?$/i.test(raw);
+    if (isVideoUrl && raw.includes("/video/upload/")) {
+      return raw.replace(/\.(mp4|mov|m4v|webm)(\?.*)?$/i, ".jpg");
+    }
+    if (isVideoUrl || isAudioUrl || !raw) {
+      return (
+        String(ad?.advertiserAvatar || "").trim() ||
+        "https://images.unsplash.com/photo-1548767797-d8c844163c4c?w=600&fit=crop"
+      );
+    }
+    return raw;
+  };
+
+  const handleOpenPromotedAd = async (ad: any) => {
     api.recordAdClick(String(ad.id), user?.id);
     if (ad.billingModel === "view") {
       api.recordAdView(String(ad.id), user?.id);
@@ -648,6 +665,18 @@ export default function ExploreScreen() {
           organizerName: ad.advertiserName,
         }
       );
+    } else if (ad.targetType === "external" || (!ad.targetId && ad.ctaUrl)) {
+      const url = String(ad.ctaUrl || "").trim();
+      if (url) {
+        try {
+          const canOpen = await Linking.canOpenURL(url);
+          if (canOpen) {
+            await Linking.openURL(url);
+            return;
+          }
+        } catch {}
+      }
+      router.push({ pathname: "/(tabs)/" });
     } else {
       router.push({
         pathname: "/(tabs)/",
@@ -701,7 +730,7 @@ export default function ExploreScreen() {
               activeOpacity={0.85}
             >
               <View style={styles.promotedThumbWrap}>
-                <Image source={{ uri: ad.mediaUrl }} style={styles.promotedThumb} resizeMode="cover" />
+                <Image source={{ uri: getExploreAdThumbnail(ad) }} style={styles.promotedThumb} resizeMode="cover" />
                 <View style={styles.promotedBadgePill}>
                   <Text style={styles.promotedBadgeText}>{ad.sponsorBadge || "Promoted"}</Text>
                 </View>

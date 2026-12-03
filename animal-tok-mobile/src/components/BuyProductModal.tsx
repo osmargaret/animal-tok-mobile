@@ -35,7 +35,7 @@ import {
 import { useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ProductItem } from "@/data/marketData";
-import { api, getBaseUrl } from "@/services/api";
+import { api, getAuthHeaders, getBaseUrl } from "@/services/api";
 
 interface BuyProductModalProps {
   visible: boolean;
@@ -158,7 +158,10 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
     setSubmitting(true);
     const orderId = `ORD-${Date.now().toString(36).toUpperCase()}`;
 
-    const orderData = {
+    const isNairaPrice = String(product.price || "").includes("₦") || String((product as any).currency || "").toUpperCase() === "NGN";
+    const orderCurrency = isNairaPrice ? "NGN" : "USD";
+
+    const orderData: any = {
       id: orderId,
       productId: product.id,
       productName: product.name,
@@ -181,7 +184,7 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
       subtotal: subtotal.toFixed(2),
       shippingFee: shippingFee.toFixed(2),
       total: totalAmount,
-      currency: "NGN",
+      currency: orderCurrency,
       status: "pending_payment",
       createdAt: new Date().toISOString(),
     };
@@ -189,47 +192,43 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
     try {
       // Initialize Paystack payment via backend
       const BASE = getBaseUrl().replace("/api", "");
+      const headers = await getAuthHeaders({ "Content-Type": "application/json" });
       const paystackRes = await fetch(`${BASE}/api/payments/initialize`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           email: buyerEmail.trim(),
           amount: parseFloat(totalAmount),
-          currency: "NGN",
+          currency: orderCurrency,
           metadata: {
             orderId,
             itemName: product.name,
             buyerName: buyerName.trim(),
             customerId: user?.id,
           },
-          callback_url: `https://animal-tok-backend.onrender.com/api/payments/verify/${orderId}`,
         }),
       });
 
       const paystackData = await paystackRes.json();
 
       if (paystackData?.data?.authorization_url) {
-        // Open Paystack payment page
+        orderData.paymentReference = paystackData.data.reference || orderId;
         await Linking.openURL(paystackData.data.authorization_url);
-        // Save order locally as pending (will be confirmed via webhook)
         orderData.status = "pending_payment";
         await finishOrder(orderData);
       } else {
-        // Paystack not configured yet — save order locally and show it as confirmed
-        console.warn("Paystack init failed, saving order locally:", paystackData);
-        orderData.status = "confirmed";
-        await finishOrder(orderData);
+        setSubmitting(false);
+        alertMsg(
+          "Payment Not Started",
+          paystackData?.error || paystackData?.message || "Unable to start Paystack checkout. Your order was not confirmed."
+        );
       }
     } catch (err: any) {
-      // Network error — save locally so order isn't lost
-      console.warn("Payment init error, saving order locally:", err);
-      orderData.status = "confirmed";
-      try {
-        await finishOrder(orderData);
-      } catch (innerErr: any) {
-        alertMsg("Order Failed", innerErr?.message || "Could not complete order. Please try again.");
-        setSubmitting(false);
-      }
+      setSubmitting(false);
+      alertMsg(
+        "Checkout Unavailable",
+        err?.message || "Could not reach payment server. Please check your connection and try again."
+      );
     }
   };
 

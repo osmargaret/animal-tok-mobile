@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, type ReactNode } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { getBaseUrl } from "@/services/api";
+import { getBaseUrl, setAuthToken } from "@/services/api";
 import { Alert } from "react-native";
 
 export interface MockUser {
@@ -109,6 +109,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             AsyncStorage.setItem("animaltok_user", JSON.stringify(parsedUser)).catch(() => {});
           }
           setUser(parsedUser);
+          setAuthToken(parsedUser.token || null);
           if (storedProfile) {
             try {
               const parsedProfile = JSON.parse(storedProfile);
@@ -185,6 +186,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     if (!res.ok) {
       // Clean up any stale or previous session immediately
+      setAuthToken(null);
       setUser(null);
       setActiveProfile(null);
       await AsyncStorage.removeItem("animaltok_user").catch(() => {});
@@ -205,6 +207,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         clinicName: data.user.clinicName,
         specialization: data.user.specialization,
       };
+      setAuthToken(loggedUser.token || null);
       setUser(loggedUser);
       await AsyncStorage.setItem("animaltok_user", JSON.stringify(loggedUser));
       persistProfile({
@@ -217,17 +220,26 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         clinicName: loggedUser.clinicName,
       });
 
-      if (data.animal) {
-        addPet({
-          id: data.animal.id,
-          name: data.animal.name,
-          username: data.animal.username,
-          avatar: data.animal.avatar || "🐾",
-          type: "animal",
-          breed: data.animal.breed,
-          age: data.animal.age,
-          bio: data.animal.bio,
-        });
+      const returnedAnimals = Array.isArray(data.animals)
+        ? data.animals
+        : data.animal
+        ? [data.animal]
+        : [];
+      if (returnedAnimals.length > 0) {
+        const mappedPets: ActiveProfile[] = returnedAnimals.map((a: any) => ({
+          id: a.id,
+          name: a.name,
+          username: a.username,
+          avatar: a.avatar || "🐾",
+          type: "animal" as const,
+          breed: a.breed,
+          age: a.age,
+          bio: a.bio,
+          coverImage: a.coverImage,
+          photos: a.photos,
+        }));
+        setPets(mappedPets);
+        AsyncStorage.setItem(PETS_KEY, JSON.stringify(mappedPets)).catch(() => {});
       }
     }
   };
@@ -282,6 +294,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         clinicName: data.user.clinicName || clinicName,
         specialization: data.user.specialization || specialization,
       };
+      setAuthToken(newUser.token || null);
       setUser(newUser);
       await AsyncStorage.setItem("animaltok_user", JSON.stringify(newUser));
       persistProfile({
@@ -329,6 +342,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         clinicName: data.user.clinicName,
         specialization: data.user.specialization,
       };
+      setAuthToken(newUser.token || null);
       setUser(newUser);
       await AsyncStorage.setItem("animaltok_user", JSON.stringify(newUser));
       persistProfile({
@@ -346,6 +360,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const logout = async () => {
+    setAuthToken(null);
     setUser(null);
     setActiveProfile(null);
     setPets([]);

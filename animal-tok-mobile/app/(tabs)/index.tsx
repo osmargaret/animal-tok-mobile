@@ -67,8 +67,8 @@ export default function FeedScreen() {
     try {
       const targetPage = resetPage ? 1 : page;
 
-      // 1. Fetch server posts
-      let serverPosts = await api.getFeedPosts(targetPage, 10);
+      // 1. Fetch server posts (forwarding focusPostId on page 1 so older promoted posts still appear)
+      let serverPosts = await api.getFeedPosts(targetPage, 10, resetPage ? focusPostId : undefined);
       if (!serverPosts || serverPosts.length === 0) {
         serverPosts = feedPosts;
       }

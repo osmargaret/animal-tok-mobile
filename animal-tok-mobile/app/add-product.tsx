@@ -19,7 +19,7 @@ import * as ImagePicker from "expo-image-picker";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { marketProducts, marketServices, type ProductItem, type ServiceItem } from "@/data/marketData";
 import { useAuth } from "@/contexts/AuthContext";
-import { uploadMedia, getBaseUrl } from "@/services/api";
+import { uploadMedia, getAuthHeaders, getBaseUrl } from "@/services/api";
 
 const PRODUCT_CATEGORIES = ["Accessories", "Food & Treats", "Toys", "Health", "Beds & Furniture"];
 const SERVICE_CATEGORIES = ["Grooming", "Training", "Dog Walking", "Vet Care", "Pet Boarding"];
@@ -193,7 +193,7 @@ export default function AddProductScreen() {
       try {
         const res = await fetch(`${getBaseUrl()}${endpoint}`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: await getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(payload),
         });
         if (!res.ok) {

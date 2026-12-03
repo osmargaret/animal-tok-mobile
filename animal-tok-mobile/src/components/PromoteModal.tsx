@@ -14,6 +14,7 @@ import {
   AppState,
   SafeAreaView,
 } from "react-native";
+import * as ExpoLinking from "expo-linking";
 import {
   X,
   TrendingUp,
@@ -137,14 +138,26 @@ export default function PromoteModal({
     });
   };
 
-  // Auto-verify card if user returns to app after Paystack browser checkout
+  // Auto-verify card when user returns via deep-link callback or AppState foregrounding
   useEffect(() => {
-    const sub = AppState.addEventListener("change", (nextState) => {
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active" && pendingRefForAppState.current && user?.id) {
         verifyCardReference(pendingRefForAppState.current, true);
       }
     });
-    return () => sub.remove();
+    const urlSub = ExpoLinking.addEventListener("url", (event) => {
+      if (!user?.id) return;
+      const parsed = ExpoLinking.parse(event.url);
+      const refParam = parsed?.queryParams?.reference || parsed?.queryParams?.trxref;
+      const targetRef = typeof refParam === "string" && refParam ? refParam : pendingRefForAppState.current;
+      if (targetRef) {
+        verifyCardReference(targetRef, false);
+      }
+    });
+    return () => {
+      appStateSub.remove();
+      urlSub.remove();
+    };
   }, [user?.id, countryCode]);
 
   const handleStartAddCard = async () => {
@@ -164,6 +177,7 @@ export default function PromoteModal({
         userId: user.id,
         email: cleanEmail,
         countryCode,
+        callbackUrl: ExpoLinking.createURL("promote-callback"),
       });
       setPendingCardRef(init.reference);
       pendingRefForAppState.current = init.reference;

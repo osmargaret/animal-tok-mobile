@@ -33,6 +33,35 @@ export function normalizeMediaUrl(url?: string | null): string {
 const BASE_URL = getBaseUrl();
 
 let globalSocket: Socket | null = null;
+let cachedAuthToken: string | null = null;
+let socketToken: string | null = null;
+
+export function setAuthToken(token?: string | null) {
+  cachedAuthToken = token ? String(token).trim() : null;
+}
+
+export async function getAuthToken(): Promise<string | null> {
+  if (cachedAuthToken) return cachedAuthToken;
+  try {
+    const raw = await AsyncStorage.getItem("animaltok_user");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.token) {
+        cachedAuthToken = String(parsed.token).trim();
+        return cachedAuthToken;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+export async function getAuthHeaders(extra: Record<string, string> = {}): Promise<Record<string, string>> {
+  const token = await getAuthToken();
+  return {
+    ...extra,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
 
 // In-memory cache to store profile edits during the session
 const profileCache: Record<string, any> = {};
@@ -58,7 +87,7 @@ export async function uploadMedia(
     if (localUri.startsWith("data:")) {
       const response = await fetch(`${BASE_URL}/upload`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ data: localUri, folder, resourceType }),
       });
       if (response.ok) {
@@ -101,6 +130,7 @@ export async function uploadMedia(
 
     const response = await fetch(`${BASE_URL}/upload`, {
       method: "POST",
+      headers: await getAuthHeaders(),
       body: formData,
     });
 
@@ -239,12 +269,20 @@ export const api = {
    * Connect to the real-time websocket
    */
   connectSocket: (userIdOrProfileId?: string) => {
+    const activeToken = cachedAuthToken;
+    if (globalSocket && socketToken !== activeToken) {
+      globalSocket.disconnect();
+      globalSocket = null;
+    }
+
     if (!globalSocket) {
+      socketToken = activeToken;
       globalSocket = io(getSocketUrl(), {
         transports: ["websocket", "polling"],
         reconnection: true,
         reconnectionAttempts: 20,
         reconnectionDelay: 1000,
+        auth: activeToken ? { token: activeToken } : undefined,
       });
 
       globalSocket.on("connect", () => {
@@ -397,7 +435,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/animals/create`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(data),
       });
       if (response.ok) {
@@ -435,7 +473,7 @@ export const api = {
 
       const response = await fetch(url, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(body),
       });
 
@@ -449,7 +487,7 @@ export const api = {
       if (!isUser && response.status === 404) {
         const userRes = await fetch(`${BASE_URL}/auth/me`, {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: await getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ userId: id, ...data }),
         });
         if (userRes.ok) return { success: true };
@@ -480,7 +518,9 @@ export const api = {
     };
 
     try {
-      const response = await fetch(`${BASE_URL}/auth/me?userId=${encodeURIComponent(id)}`);
+      const response = await fetch(`${BASE_URL}/auth/me?userId=${encodeURIComponent(id)}`, {
+        headers: await getAuthHeaders(),
+      });
       if (response.ok) {
         const data = await response.json();
         if (data.user) {
@@ -552,7 +592,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/follow`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ animalId, userId })
       });
       if (response.ok) {
@@ -571,7 +611,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/posts/${postId}/like`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ userId })
       });
       if (!response.ok) throw new Error("Failed to like post");
@@ -613,7 +653,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/posts/${postId}/comment`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(comment)
       });
       if (!response.ok) throw new Error("Failed to comment");
@@ -652,7 +692,9 @@ export const api = {
   getNotifications: async (userId?: string) => {
     if (!userId || userId === "null" || userId === "undefined") return [];
     try {
-      const response = await fetch(`${BASE_URL}/notifications?userId=${encodeURIComponent(userId)}`);
+      const response = await fetch(`${BASE_URL}/notifications?userId=${encodeURIComponent(userId)}`, {
+        headers: await getAuthHeaders(),
+      });
       if (!response.ok) throw new Error("Failed to fetch notifications");
       return await response.json();
     } catch (e) {
@@ -669,7 +711,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/notifications/read-all`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ userId })
       });
       return await response.json();
@@ -685,7 +727,9 @@ export const api = {
   getInboxThreads: async (userId?: string) => {
     if (!userId || userId === "null" || userId === "undefined") return [];
     try {
-      const response = await fetch(`${BASE_URL}/messages/threads?userId=${encodeURIComponent(userId)}`);
+      const response = await fetch(`${BASE_URL}/messages/threads?userId=${encodeURIComponent(userId)}`, {
+        headers: await getAuthHeaders(),
+      });
       if (!response.ok) throw new Error("Failed to fetch inbox threads");
       const data = await response.json();
       if (Array.isArray(data)) {
@@ -705,9 +749,14 @@ export const api = {
   /**
    * Fetch live feed posts from the Express API with pagination and fallback
    */
-  getFeedPosts: async (page = 1, limit = 10): Promise<FeedPost[]> => {
+  getFeedPosts: async (page = 1, limit = 10, focusPostId?: string): Promise<FeedPost[]> => {
     try {
-      const response = await fetch(`${BASE_URL}/feed?page=${page}&limit=${limit}`);
+      const q = new URLSearchParams({
+        page: String(page),
+        limit: String(limit),
+      });
+      if (focusPostId) q.set("focusPostId", String(focusPostId));
+      const response = await fetch(`${BASE_URL}/feed?${q.toString()}`);
       if (!response.ok) throw new Error("Failed to fetch feed");
       const data = await response.json();
       if (!Array.isArray(data)) return page === 1 ? feedPosts : [];
@@ -761,7 +810,9 @@ export const api = {
   getMyPromotions: async (userId: string) => {
     try {
       if (!userId) return { campaigns: [], charges: [] };
-      const res = await fetch(`${BASE_URL}/ads/mine?userId=${encodeURIComponent(userId)}`);
+      const res = await fetch(`${BASE_URL}/ads/mine?userId=${encodeURIComponent(userId)}`, {
+        headers: await getAuthHeaders(),
+      });
       if (!res.ok) return { campaigns: [], charges: [] };
       const data = await res.json();
       return {
@@ -803,7 +854,7 @@ export const api = {
   }) => {
     const res = await fetch(`${BASE_URL}/ads/promote`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
@@ -834,7 +885,7 @@ export const api = {
   ) => {
     const res = await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: await getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
@@ -845,7 +896,7 @@ export const api = {
   deletePromotion: async (adId: string, userId: string) => {
     const res = await fetch(
       `${BASE_URL}/ads/${encodeURIComponent(adId)}?userId=${encodeURIComponent(userId)}`,
-      { method: "DELETE" }
+      { method: "DELETE", headers: await getAuthHeaders() }
     );
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || "Failed to delete promotion");
@@ -858,7 +909,9 @@ export const api = {
   getSavedCards: async (userId: string) => {
     try {
       if (!userId) return [];
-      const res = await fetch(`${BASE_URL}/payments/cards?userId=${encodeURIComponent(userId)}`);
+      const res = await fetch(`${BASE_URL}/payments/cards?userId=${encodeURIComponent(userId)}`, {
+        headers: await getAuthHeaders(),
+      });
       if (!res.ok) return [];
       const data = await res.json();
       return Array.isArray(data) ? data : [];
@@ -867,11 +920,16 @@ export const api = {
     }
   },
 
-  initSaveCard: async (payload: { userId: string; email: string; countryCode: string }) => {
+  initSaveCard: async (payload: { userId: string; email: string; countryCode: string; callbackUrl?: string }) => {
     const res = await fetch(`${BASE_URL}/payments/cards/initialize`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      headers: await getAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        userId: payload.userId,
+        email: payload.email,
+        countryCode: payload.countryCode,
+        ...(payload.callbackUrl ? { callback_url: payload.callbackUrl } : {}),
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.authorizationUrl) {
@@ -882,7 +940,8 @@ export const api = {
 
   verifySavedCard: async (reference: string, userId: string, countryCode: string) => {
     const res = await fetch(
-      `${BASE_URL}/payments/cards/verify/${encodeURIComponent(reference)}?userId=${encodeURIComponent(userId)}&countryCode=${encodeURIComponent(countryCode)}`
+      `${BASE_URL}/payments/cards/verify/${encodeURIComponent(reference)}?userId=${encodeURIComponent(userId)}&countryCode=${encodeURIComponent(countryCode)}`,
+      { headers: await getAuthHeaders() }
     );
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.status) {
@@ -894,7 +953,7 @@ export const api = {
   deleteSavedCard: async (cardId: string, userId: string) => {
     const res = await fetch(
       `${BASE_URL}/payments/cards/${encodeURIComponent(cardId)}?userId=${encodeURIComponent(userId)}`,
-      { method: "DELETE" }
+      { method: "DELETE", headers: await getAuthHeaders() }
     );
     return res.ok;
   },
@@ -906,7 +965,7 @@ export const api = {
     try {
       await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}/impression`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ viewerId }),
       });
     } catch (e) {}
@@ -916,7 +975,7 @@ export const api = {
     try {
       await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}/view`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ viewerId }),
       });
     } catch (e) {}
@@ -929,7 +988,7 @@ export const api = {
     try {
       await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}/click`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ viewerId }),
       });
     } catch (e) {}
@@ -971,7 +1030,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/feed`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(postData)
       });
       if (!response.ok) throw new Error("Failed to create post");
@@ -989,6 +1048,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/feed/${encodeURIComponent(postId)}`, {
         method: "DELETE",
+        headers: await getAuthHeaders(),
       });
       if (!response.ok) throw new Error("Failed to delete post");
       return await response.json();
@@ -1003,7 +1063,9 @@ export const api = {
    */
   getThreadMessages: async (threadId: string) => {
     try {
-      const response = await fetch(`${BASE_URL}/messages/${encodeURIComponent(threadId)}`);
+      const response = await fetch(`${BASE_URL}/messages/${encodeURIComponent(threadId)}`, {
+        headers: await getAuthHeaders(),
+      });
       if (!response.ok) throw new Error("Failed to fetch messages");
       const messages = await response.json();
       if (Array.isArray(messages)) {
@@ -1037,7 +1099,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/messages/send`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           threadId,
           text,
@@ -1071,11 +1133,13 @@ export const api = {
           id: p.id,
           name: p.title || p.name || "Pet Product",
           title: p.title || p.name || "Pet Product",
-          price: typeof p.price === "number" ? `$${p.price.toFixed(2)}` : (p.price || "$19.99"),
+          price: typeof p.price === "number" ? `${p.currency || "$"}${p.price.toFixed(2)}` : (p.price || "$19.99"),
+          currency: p.currency || "$",
           rating: String(p.rating || "5.0"),
           seller: p.sellerName || p.seller || "Verified Seller",
           sellerName: p.sellerName || p.seller || "Verified Seller",
           sellerId: p.sellerId || p.seller_id || "",
+          description: p.description || "",
           image: normalizeMediaUrl(p.image) || p.image || "https://images.unsplash.com/photo-1545249390-6bdfa286032f?w=500&auto=format&fit=crop&q=80",
           category: p.category || "General",
         }));
@@ -1164,7 +1228,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/events/${eventId}/rsvp`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
       });
       if (!response.ok) throw new Error("Failed to toggle RSVP");
       return await response.json();
@@ -1192,7 +1256,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/events`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(data),
       });
       if (!response.ok) throw new Error("Failed to create event");
@@ -1217,7 +1281,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/marketplace/products`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(data),
       });
       if (!response.ok) throw new Error("Failed to create product");
@@ -1243,7 +1307,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/marketplace/services`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(data),
       });
       if (!response.ok) throw new Error("Failed to create service");
@@ -1261,7 +1325,7 @@ export const api = {
     try {
       const response = await fetch(`${BASE_URL}/notifications/register-token`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ userId, pushToken }),
       });
       return await response.json();
