@@ -16,6 +16,7 @@ import {
   Ticket,
   Check,
   ShieldCheck,
+  TrendingUp,
 } from "lucide-react-native";
 
 export interface EventDetailItem {
@@ -42,6 +43,8 @@ interface EventDetailModalProps {
   event: EventDetailItem | null;
   isAttending: boolean;
   hasPurchasedTicket?: boolean;
+  canPromote?: boolean;
+  onPromotePress?: (event: EventDetailItem) => void;
   onClose: () => void;
   onToggleAttend: (event: EventDetailItem) => void;
 }
@@ -51,6 +54,8 @@ export default function EventDetailModal({
   event,
   isAttending,
   hasPurchasedTicket = false,
+  canPromote = false,
+  onPromotePress,
   onClose,
   onToggleAttend,
 }: EventDetailModalProps) {
@@ -140,6 +145,17 @@ export default function EventDetailModal({
               <Text style={styles.descLabel}>About This Event</Text>
               <Text style={styles.descText}>{event.description}</Text>
             </View>
+
+            {canPromote && onPromotePress ? (
+              <TouchableOpacity
+                style={styles.promoteEventBtn}
+                onPress={() => onPromotePress(event)}
+                activeOpacity={0.85}
+              >
+                <TrendingUp size={15} color="#2dd4bf" />
+                <Text style={styles.promoteEventBtnText}>Promote / Boost This Event</Text>
+              </TouchableOpacity>
+            ) : null}
           </ScrollView>
 
           {/* Footer Attendance Decision Buttons */}
@@ -373,6 +389,23 @@ const styles = StyleSheet.create({
   attendBtnText: {
     color: "#ffffff",
     fontSize: 13.5,
+    fontWeight: "800",
+  },
+  promoteEventBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    backgroundColor: "rgba(45, 212, 191, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(45, 212, 191, 0.4)",
+    borderRadius: 12,
+    paddingVertical: 10,
+    marginBottom: 14,
+  },
+  promoteEventBtnText: {
+    color: "#2dd4bf",
+    fontSize: 13,
     fontWeight: "800",
   },
 });

@@ -213,6 +213,11 @@ function mapServerPostToFeedPost(p: any): FeedPost {
     commentsList: [],
     isAd: Boolean(p.isAd),
     adType: p.adType || (p.videoUrl ? "video" : p.audioUrl ? "audio" : "image"),
+    targetType: p.targetType,
+    targetId: p.targetId,
+    ownerId: p.ownerId,
+    billingModel: p.billingModel,
+    ctaPrice: p.ctaPrice,
     title: p.title,
     advertiserName: p.advertiserName || p.animalName,
     advertiserAvatar: normalizeMediaUrl(p.advertiserAvatar || p.animalAvatar) || p.advertiserAvatar,
@@ -715,20 +720,218 @@ export const api = {
   },
 
   /**
-   * Record ad view / impression
+   * Fetch active ads for placement ('feed' | 'explore')
    */
-  recordAdImpression: async (adId: string) => {
+  getActiveAds: async (placement?: "feed" | "explore", targetType?: string) => {
     try {
-      await fetch(`${BASE_URL}/ads/${adId}/impression`, { method: "POST" });
+      const q = new URLSearchParams();
+      if (placement) q.set("placement", placement);
+      if (targetType) q.set("targetType", targetType);
+      const res = await fetch(`${BASE_URL}/ads${q.toString() ? `?${q.toString()}` : ""}`);
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data)
+        ? data.map((a: any) => ({
+            ...a,
+            mediaUrl: normalizeMediaUrl(a.mediaUrl) || a.mediaUrl,
+            advertiserAvatar: normalizeMediaUrl(a.advertiserAvatar) || a.advertiserAvatar,
+          }))
+        : [];
+    } catch {
+      return [];
+    }
+  },
+
+  /**
+   * Fetch selectable ad pricing options for a country ('NG' -> NGN, else -> USD)
+   */
+  getAdPricing: async (countryCode = "NG") => {
+    try {
+      const res = await fetch(`${BASE_URL}/ads/pricing?countryCode=${encodeURIComponent(countryCode)}`);
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Fetch creator's promoted campaigns & auto-charge receipts
+   */
+  getMyPromotions: async (userId: string) => {
+    try {
+      if (!userId) return { campaigns: [], charges: [] };
+      const res = await fetch(`${BASE_URL}/ads/mine?userId=${encodeURIComponent(userId)}`);
+      if (!res.ok) return { campaigns: [], charges: [] };
+      const data = await res.json();
+      return {
+        campaigns: Array.isArray(data.campaigns)
+          ? data.campaigns.map((a: any) => ({
+              ...a,
+              mediaUrl: normalizeMediaUrl(a.mediaUrl) || a.mediaUrl,
+            }))
+          : [],
+        charges: Array.isArray(data.charges) ? data.charges : [],
+      };
+    } catch {
+      return { campaigns: [], charges: [] };
+    }
+  },
+
+  /**
+   * Launch a self-serve promotion using saved Paystack card
+   */
+  promoteItem: async (payload: {
+    userId: string;
+    targetType: "product" | "service" | "event" | "post";
+    targetId: string;
+    billingModel: "click" | "view" | "impression";
+    unitRate: number;
+    budgetCap: number;
+    countryCode: string;
+    placements: ("feed" | "explore")[];
+    paymentMethodId?: string;
+    title?: string;
+    mediaUrl?: string;
+    caption?: string;
+    category?: string;
+    price?: string;
+    ctaText?: string;
+    adType?: "video" | "image";
+    advertiserName?: string;
+    advertiserAvatar?: string;
+  }) => {
+    const res = await fetch(`${BASE_URL}/ads/promote`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err: any = new Error(data.error || "Failed to launch promotion");
+      err.requiresCard = Boolean(data.requiresCard);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  },
+
+  /**
+   * Update campaign (pause, resume, budget, rate, settle)
+   */
+  updatePromotion: async (
+    adId: string,
+    payload: {
+      userId: string;
+      status?: "active" | "paused" | "completed";
+      budgetCap?: number;
+      unitRate?: number;
+      billingModel?: "click" | "view" | "impression";
+      placements?: ("feed" | "explore")[];
+      paymentMethodId?: string;
+      settleNow?: boolean;
+    }
+  ) => {
+    const res = await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Failed to update promotion");
+    return data;
+  },
+
+  deletePromotion: async (adId: string, userId: string) => {
+    const res = await fetch(
+      `${BASE_URL}/ads/${encodeURIComponent(adId)}?userId=${encodeURIComponent(userId)}`,
+      { method: "DELETE" }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Failed to delete promotion");
+    return data;
+  },
+
+  /**
+   * Saved Paystack cards for auto-charge ad billing
+   */
+  getSavedCards: async (userId: string) => {
+    try {
+      if (!userId) return [];
+      const res = await fetch(`${BASE_URL}/payments/cards?userId=${encodeURIComponent(userId)}`);
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  },
+
+  initSaveCard: async (payload: { userId: string; email: string; countryCode: string }) => {
+    const res = await fetch(`${BASE_URL}/payments/cards/initialize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.authorizationUrl) {
+      throw new Error(data.error || data.message || "Could not initialize card linking");
+    }
+    return data;
+  },
+
+  verifySavedCard: async (reference: string, userId: string, countryCode: string) => {
+    const res = await fetch(
+      `${BASE_URL}/payments/cards/verify/${encodeURIComponent(reference)}?userId=${encodeURIComponent(userId)}&countryCode=${encodeURIComponent(countryCode)}`
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.status) {
+      throw new Error(data.error || "Card verification is not complete yet");
+    }
+    return data;
+  },
+
+  deleteSavedCard: async (cardId: string, userId: string) => {
+    const res = await fetch(
+      `${BASE_URL}/payments/cards/${encodeURIComponent(cardId)}?userId=${encodeURIComponent(userId)}`,
+      { method: "DELETE" }
+    );
+    return res.ok;
+  },
+
+  /**
+   * Record ad impression / view / click (with optional viewerId for dedupe & owner exemption)
+   */
+  recordAdImpression: async (adId: string, viewerId?: string) => {
+    try {
+      await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}/impression`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ viewerId }),
+      });
+    } catch (e) {}
+  },
+
+  recordAdView: async (adId: string, viewerId?: string) => {
+    try {
+      await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}/view`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ viewerId }),
+      });
     } catch (e) {}
   },
 
   /**
    * Record ad click
    */
-  recordAdClick: async (adId: string) => {
+  recordAdClick: async (adId: string, viewerId?: string) => {
     try {
-      await fetch(`${BASE_URL}/ads/${adId}/click`, { method: "POST" });
+      await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}/click`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ viewerId }),
+      });
     } catch (e) {}
   },
 

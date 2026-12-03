@@ -27,8 +27,10 @@ import {
   ShieldCheck,
   Disc,
 } from "lucide-react-native";
+import { useRouter } from "expo-router";
 import type { FeedPost } from "@/data/feedData";
 import { api } from "@/services/api";
+import { useAuth } from "@/contexts/AuthContext";
 
 interface VerticalAdCardProps {
   post: FeedPost;
@@ -36,6 +38,8 @@ interface VerticalAdCardProps {
 }
 
 export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) {
+  const router = useRouter();
+  const { user } = useAuth();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const [isLiked, setIsLiked] = useState(false);
   const [likeCount, setLikeCount] = useState(Number(post.likes || 1420));
@@ -52,14 +56,25 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
   // Determine Ad Format
   const adType = post.adType || (post.videoUrl && post.videoUrl.trim().length > 0 ? "video" : post.audioUrl ? "audio" : "image");
 
-  // Track impression once per card activation
+  // Track impression once + active view after 2 seconds when visible
   const impressionLoggedRef = useRef(false);
+  const viewLoggedRef = useRef(false);
   useEffect(() => {
-    if (isActive && !impressionLoggedRef.current) {
+    if (!isActive) return;
+    if (!impressionLoggedRef.current) {
       impressionLoggedRef.current = true;
-      api.recordAdImpression(String(post.id));
+      api.recordAdImpression(String(post.id), user?.id);
     }
-  }, [isActive, post.id]);
+    if (!viewLoggedRef.current) {
+      const timer = setTimeout(() => {
+        if (!viewLoggedRef.current) {
+          viewLoggedRef.current = true;
+          api.recordAdView(String(post.id), user?.id);
+        }
+      }, 2000);
+      return () => clearTimeout(timer);
+    }
+  }, [isActive, post.id, user?.id]);
 
   // Video Player instance
   const videoSource = adType === "video" && post.videoUrl ? { uri: post.videoUrl } : null;
@@ -155,7 +170,57 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
   }, [isMuted, player]);
 
   const handleCtaPress = async () => {
-    api.recordAdClick(String(post.id));
+    api.recordAdClick(String(post.id), user?.id);
+
+    // Route promoted in-app items straight into their detail / booking / purchase screens
+    if (post.targetType === "product" && post.targetId) {
+      router.push({
+        pathname: "/(tabs)/product/[id]",
+        params: {
+          id: String(post.targetId),
+          name: post.title || "Promoted Pet Product",
+          price: post.ctaPrice || "$19.99",
+          rating: "5.0",
+          seller: post.advertiserName || "Verified Seller",
+          sellerId: post.ownerId || "",
+          image: post.imageUrl || post.mediaUrl || "",
+          category: post.category || "Pet Product",
+        },
+      });
+      return;
+    }
+    if (post.targetType === "service" && post.targetId) {
+      router.push({
+        pathname: "/(tabs)/service/[id]",
+        params: {
+          id: String(post.targetId),
+          name: post.title || "Promoted Pet Service",
+          price: post.ctaPrice || "$45.00",
+          rating: "5.0",
+          provider: post.advertiserName || "Top Rated Pro",
+          providerId: post.ownerId || "",
+          image: post.imageUrl || post.mediaUrl || "",
+          category: post.category || "Care Service",
+          description: post.caption || "",
+        },
+      });
+      return;
+    }
+    if (post.targetType === "event" && post.targetId) {
+      router.push({
+        pathname: "/(tabs)/explore",
+        params: { initialTab: "events", focusEventId: String(post.targetId) },
+      });
+      return;
+    }
+    if (post.targetType === "post" && post.targetId) {
+      router.push({
+        pathname: "/(tabs)/",
+        params: { focusPostId: String(post.targetId) },
+      });
+      return;
+    }
+
     const targetUrl = post.ctaUrl || "https://animandler.com";
     try {
       const supported = await Linking.canOpenURL(targetUrl);

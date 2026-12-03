@@ -31,11 +31,13 @@ import {
   Phone,
   Mail,
   FileText,
+  TrendingUp,
 } from "lucide-react-native";
 import { useAuth } from "@/contexts/AuthContext";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import BookServiceModal from "@/components/BookServiceModal";
 import GuestAuthModal from "@/components/GuestAuthModal";
+import PromoteModal from "@/components/PromoteModal";
 import { useSwipeGesture } from "@/hooks/useSwipeGesture";
 
 export interface ServiceAppointment {
@@ -83,7 +85,7 @@ function isAppointmentPassed(app: ServiceAppointment): boolean {
 export default function ServiceDetailsScreen() {
   const params = useLocalSearchParams();
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, activeProfile } = useAuth();
 
   // Parse params
   const {
@@ -103,9 +105,15 @@ export default function ServiceDetailsScreen() {
     isOwner,
   } = params as Record<string, string>;
 
-  const isCreator = isOwner === "true" || user?.name === provider;
+  const isCreator =
+    isOwner === "true" ||
+    (Boolean(user?.id && providerId) &&
+      (String(providerId) === String(user?.id) || String(providerId) === String(activeProfile?.id))) ||
+    (Boolean(user?.name && provider) &&
+      (user?.name === provider || activeProfile?.name === provider));
 
   const [bookingModalVisible, setBookingModalVisible] = useState(false);
+  const [promoteVisible, setPromoteVisible] = useState(false);
   const [guestAuthVisible, setGuestAuthVisible] = useState(false);
   const [guestAuthTitle, setGuestAuthTitle] = useState("Book Pet Service 🩺");
   const [guestAuthSubtitle, setGuestAuthSubtitle] = useState("");
@@ -200,7 +208,7 @@ export default function ServiceDetailsScreen() {
   };
 
   const swipeHandlers = useSwipeGesture({
-    enabled: !bookingModalVisible && !guestAuthVisible,
+    enabled: !bookingModalVisible && !guestAuthVisible && !promoteVisible,
     onSwipeLeft: handleServiceSwipeLeft,
     onSwipeRight: handleServiceSwipeRight,
   });
@@ -289,6 +297,14 @@ export default function ServiceDetailsScreen() {
           {/* ═══════════════════════════════════════════════════════════════ */}
           {isCreator && (
             <View style={styles.creatorAppointmentsSection}>
+              <TouchableOpacity
+                style={styles.promoteServiceBtn}
+                onPress={() => setPromoteVisible(true)}
+                activeOpacity={0.85}
+              >
+                <TrendingUp size={15} color="#2dd4bf" />
+                <Text style={styles.promoteServiceBtnText}>Promote This Service</Text>
+              </TouchableOpacity>
               <View style={styles.appointmentsHeaderRow}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <CalendarDays size={18} color="#06b6d4" />
@@ -492,6 +508,24 @@ export default function ServiceDetailsScreen() {
         onClose={() => setGuestAuthVisible(false)}
         title={guestAuthTitle}
         subtitle={guestAuthSubtitle}
+      />
+
+      <PromoteModal
+        visible={promoteVisible}
+        user={user}
+        onClose={() => setPromoteVisible(false)}
+        item={{
+          targetType: "service",
+          targetId: String(id || "srv_1"),
+          title: name,
+          image,
+          price,
+          category,
+          description,
+          adType: "image",
+          advertiserName: provider || activeProfile?.name || user?.name,
+          advertiserAvatar: activeProfile?.avatar || user?.avatar,
+        } as any}
       />
     </SafeAreaView>
   );
@@ -877,6 +911,23 @@ const styles = StyleSheet.create({
   bookBtnText: {
     color: "#ffffff",
     fontSize: 16,
+    fontWeight: "800",
+  },
+  promoteServiceBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    backgroundColor: "rgba(45, 212, 191, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(45, 212, 191, 0.45)",
+    borderRadius: 12,
+    paddingVertical: 10,
+    marginBottom: 14,
+  },
+  promoteServiceBtnText: {
+    color: "#2dd4bf",
+    fontSize: 13,
     fontWeight: "800",
   },
 });

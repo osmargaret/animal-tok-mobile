@@ -42,6 +42,7 @@ import {
   PlusCircle,
   Trash2,
   CalendarDays,
+  TrendingUp,
 } from "lucide-react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/contexts/AuthContext";
@@ -51,6 +52,9 @@ import { useRouter, useFocusEffect } from "expo-router";
 import { api } from "@/services/api";
 import HostEventModal from "@/components/HostEventModal";
 import EventDetailModal, { type EventDetailItem } from "@/components/EventDetailModal";
+import PromoteModal from "@/components/PromoteModal";
+import PromotionsManagerModal from "@/components/PromotionsManagerModal";
+import type { PromoteTargetItem } from "@/utils/adBilling";
 import { ModalVideoPlayer } from "@/components/ModalVideoPlayer";
 import { getFilterById } from "@/data/filters";
 import { getSavedPostsForProfile, toggleSavedPostForProfile } from "@/utils/savedPosts";
@@ -75,6 +79,8 @@ export default function ProfileScreen() {
   const [userEvents, setUserEvents] = useState<any[]>([]);
   const [hostEventModalVisible, setHostEventModalVisible] = useState(false);
   const [selectedEventDetail, setSelectedEventDetail] = useState<EventDetailItem | null>(null);
+  const [promoteTarget, setPromoteTarget] = useState<PromoteTargetItem | null>(null);
+  const [promotionsManagerVisible, setPromotionsManagerVisible] = useState(false);
   const [serviceAppointments, setServiceAppointments] = useState<any[]>([]);
   const [orderCount, setOrderCount] = useState(0);
   const prevProfileIdRef = React.useRef<string | undefined>(activeProfile?.id);
@@ -549,7 +555,12 @@ export default function ProfileScreen() {
     }
   };
 
-  const isAnyModalOpen = hostEventModalVisible || !!selectedPost || !!selectedEventDetail;
+  const isAnyModalOpen =
+    hostEventModalVisible ||
+    !!selectedPost ||
+    !!selectedEventDetail ||
+    !!promoteTarget ||
+    promotionsManagerVisible;
 
   const swipeHandlers = useSwipeGesture({
     enabled: !isAnyModalOpen,
@@ -642,6 +653,14 @@ export default function ProfileScreen() {
       <View style={[styles.stickyHeaderBar, { paddingTop: topSafeInset + 14 }]}>
         <Text style={styles.barTitle}>Profile</Text>
         <View style={styles.topBarActions}>
+          <TouchableOpacity
+            style={styles.boostTopBtn}
+            onPress={() => setPromotionsManagerVisible(true)}
+            activeOpacity={0.8}
+          >
+            <TrendingUp size={12} color="#2dd4bf" />
+            <Text style={styles.boostTopBtnText}>Boosts</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={styles.editTopBtn} onPress={() => router.push("/edit-profile")} activeOpacity={0.8}>
             <Edit2 size={13} color="#06b6d4" />
             <Text style={styles.editTopBtnText}>Edit</Text>
@@ -962,6 +981,7 @@ export default function ProfileScreen() {
                               price: prod.price,
                               rating: String(prod.rating || "4.9"),
                               seller: prod.seller || activeProfile?.name || "Seller",
+                              sellerId: prod.sellerId || activeProfile?.id || user?.id || "",
                               image: prod.image,
                               category: prod.category || "Pet Supply",
                             },
@@ -972,9 +992,33 @@ export default function ProfileScreen() {
                         <View style={styles.uniformCardBody}>
                           <Text style={styles.uniformCardTag} numberOfLines={1}>{prod.category}</Text>
                           <Text style={styles.uniformCardTitle} numberOfLines={1}>{prod.name}</Text>
-                          <Text style={[styles.uniformCardMeta, { color: "#10b981", fontWeight: "800" }]}>
-                            {prod.price}
-                          </Text>
+                          <View style={styles.cardFooterSplit}>
+                            <Text style={[styles.uniformCardMeta, { color: "#10b981", fontWeight: "800" }]}>
+                              {prod.price}
+                            </Text>
+                            <TouchableOpacity
+                              style={styles.cardPromotePill}
+                              activeOpacity={0.8}
+                              onPress={(e) => {
+                                e.stopPropagation?.();
+                                setPromoteTarget({
+                                  targetType: "product",
+                                  targetId: String(prod.id),
+                                  title: prod.name,
+                                  image: prod.image,
+                                  caption: prod.description || prod.category,
+                                  category: prod.category || "Pet Product",
+                                  price: prod.price,
+                                  adType: "image",
+                                  advertiserName: prod.seller || activeProfile?.name || user?.name,
+                                  advertiserAvatar: activeProfile?.avatar || user?.avatar,
+                                });
+                              }}
+                            >
+                              <TrendingUp size={10} color="#2dd4bf" />
+                              <Text style={styles.cardPromoteText}>Promote</Text>
+                            </TouchableOpacity>
+                          </View>
                         </View>
                       </TouchableOpacity>
                     ))}
@@ -1061,9 +1105,33 @@ export default function ProfileScreen() {
                           <Text style={[styles.uniformCardMeta, { color: "#10b981", fontWeight: "800" }]}>
                             {srv.price}
                           </Text>
-                          <Text style={[styles.uniformCardMeta, { color: "#06b6d4", marginTop: 2 }]} numberOfLines={1}>
-                            {getUpcomingCountForService(srv.id, srv.name)} upcoming
-                          </Text>
+                          <View style={[styles.cardFooterSplit, { marginTop: 4 }]}>
+                            <Text style={[styles.uniformCardMeta, { color: "#06b6d4" }]} numberOfLines={1}>
+                              {getUpcomingCountForService(srv.id, srv.name)} upcoming
+                            </Text>
+                            <TouchableOpacity
+                              style={styles.cardPromotePill}
+                              activeOpacity={0.8}
+                              onPress={(e) => {
+                                e.stopPropagation?.();
+                                setPromoteTarget({
+                                  targetType: "service",
+                                  targetId: String(srv.id),
+                                  title: srv.name,
+                                  image: srv.image,
+                                  caption: srv.description || srv.category,
+                                  category: srv.category || "Pet Service",
+                                  price: srv.price,
+                                  adType: "image",
+                                  advertiserName: srv.provider || activeProfile?.name || user?.name,
+                                  advertiserAvatar: activeProfile?.avatar || user?.avatar,
+                                });
+                              }}
+                            >
+                              <TrendingUp size={10} color="#2dd4bf" />
+                              <Text style={styles.cardPromoteText}>Promote</Text>
+                            </TouchableOpacity>
+                          </View>
                         </View>
                       </TouchableOpacity>
                     ))}
@@ -1146,9 +1214,33 @@ export default function ProfileScreen() {
                           <Text style={styles.uniformCardTitle} numberOfLines={2}>
                             {evt.title}
                           </Text>
-                          <Text style={styles.uniformCardMeta} numberOfLines={1}>
-                            {evt.date}
-                          </Text>
+                          <View style={[styles.cardFooterSplit, { marginTop: 4 }]}>
+                            <Text style={[styles.uniformCardMeta, { flex: 1 }]} numberOfLines={1}>
+                              {evt.date}
+                            </Text>
+                            <TouchableOpacity
+                              style={styles.cardPromotePill}
+                              activeOpacity={0.8}
+                              onPress={(e) => {
+                                e.stopPropagation?.();
+                                setPromoteTarget({
+                                  targetType: "event",
+                                  targetId: String(evt.id),
+                                  title: evt.title,
+                                  image: evt.image,
+                                  caption: `${evt.date || ""} • ${evt.location || ""}`,
+                                  category: evt.category || "Pet Event",
+                                  price: evt.isPaid ? evt.ticketPrice : "Free",
+                                  adType: "image",
+                                  advertiserName: evt.organizerName || activeProfile?.name || user?.name,
+                                  advertiserAvatar: evt.image || activeProfile?.avatar || user?.avatar,
+                                });
+                              }}
+                            >
+                              <TrendingUp size={10} color="#2dd4bf" />
+                              <Text style={styles.cardPromoteText}>Promote</Text>
+                            </TouchableOpacity>
+                          </View>
                         </View>
                       </TouchableOpacity>
                     ))}
@@ -1293,6 +1385,30 @@ export default function ProfileScreen() {
                     <Heart size={14} color="#2dd4bf" fill="#2dd4bf" />
                     <Text style={styles.postModalStatText}>{formatNumber(selectedPost.likes || 0)} Likes</Text>
                   </View>
+                  {activeTab !== "saved" && (
+                    <TouchableOpacity
+                      style={styles.postModalPromoteBtn}
+                      onPress={() => {
+                        const target = selectedPost;
+                        setSelectedPost(null);
+                        setPromoteTarget({
+                          targetType: "post",
+                          targetId: String(target.id),
+                          title: target.caption || `${target.displayName || "Pet"} Spotlight`,
+                          image: target.imageUrl || target.posterUrl,
+                          videoUrl: target.videoUrl,
+                          caption: target.caption,
+                          category: "Promoted Post",
+                          adType: target.videoUrl ? "video" : "image",
+                          advertiserName: target.displayName || activeProfile?.name || user?.name,
+                          advertiserAvatar: target.avatar || activeProfile?.avatar || user?.avatar,
+                        });
+                      }}
+                    >
+                      <TrendingUp size={12} color="#2dd4bf" />
+                      <Text style={styles.postModalPromoteText}>Promote Post</Text>
+                    </TouchableOpacity>
+                  )}
                   <Text style={styles.postModalTimeText}>{formatRelativeTime(selectedPost.createdAt || (selectedPost as any)?.created_at || selectedPost.time, selectedPost.id)}</Text>
                 </View>
               </View>
@@ -1312,12 +1428,41 @@ export default function ProfileScreen() {
         visible={!!selectedEventDetail}
         event={selectedEventDetail}
         isAttending={true}
+        canPromote={true}
+        onPromotePress={(evt) => {
+          setSelectedEventDetail(null);
+          setPromoteTarget({
+            targetType: "event",
+            targetId: String(evt.id),
+            title: evt.title,
+            image: evt.image,
+            caption: `${evt.date} • ${evt.location}`,
+            category: evt.categoryLabel || evt.category || "Pet Event",
+            price: evt.isPaid ? evt.ticketPrice : "Free",
+            adType: "image",
+            advertiserName: evt.organizerName || activeProfile?.name || user?.name,
+            advertiserAvatar: evt.image || activeProfile?.avatar || user?.avatar,
+          });
+        }}
         onClose={() => setSelectedEventDetail(null)}
         onToggleAttend={async (evt) => {
           await api.toggleEventRsvp(evt.id);
           setSelectedEventDetail(null);
           fetchStats(false);
         }}
+      />
+
+      {/* Promote Item Modal & Campaigns Manager */}
+      <PromoteModal
+        visible={!!promoteTarget}
+        item={promoteTarget}
+        user={user}
+        onClose={() => setPromoteTarget(null)}
+      />
+      <PromotionsManagerModal
+        visible={promotionsManagerVisible}
+        userId={user?.id}
+        onClose={() => setPromotionsManagerVisible(false)}
       />
     </View>
   );
@@ -2252,6 +2397,61 @@ const styles = StyleSheet.create({
   guestSecondaryBtnText: {
     color: "#06b6d4",
     fontSize: 14,
+    fontWeight: "700",
+  },
+  boostTopBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: "rgba(45, 212, 191, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(45, 212, 191, 0.4)",
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
+  boostTopBtnText: {
+    color: "#2dd4bf",
+    fontSize: 11.5,
+    fontWeight: "700",
+  },
+  cardFooterSplit: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 4,
+    marginTop: 3,
+  },
+  cardPromotePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    backgroundColor: "rgba(45, 212, 191, 0.15)",
+    borderWidth: 1,
+    borderColor: "rgba(45, 212, 191, 0.4)",
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  cardPromoteText: {
+    color: "#2dd4bf",
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  postModalPromoteBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: "rgba(45, 212, 191, 0.16)",
+    borderWidth: 1,
+    borderColor: "rgba(45, 212, 191, 0.4)",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+  },
+  postModalPromoteText: {
+    color: "#2dd4bf",
+    fontSize: 11.5,
     fontWeight: "700",
   },
 });

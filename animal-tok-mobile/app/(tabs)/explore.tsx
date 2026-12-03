@@ -47,7 +47,7 @@ import {
 } from "lucide-react-native";
 import { feedPosts, type FeedPost } from "@/data/feedData";
 import { marketProducts, marketServices, type ProductItem, type ServiceItem } from "@/data/marketData";
-import { useRouter, useFocusEffect } from "expo-router";
+import { useRouter, useFocusEffect, useLocalSearchParams } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/contexts/AuthContext";
 import {
@@ -63,6 +63,8 @@ import GuestAuthModal from "@/components/GuestAuthModal";
 import { BuyProductModal } from "@/components/BuyProductModal";
 import BookServiceModal from "@/components/BookServiceModal";
 import { MarketDetailModal } from "@/components/MarketDetailModal";
+import PromoteModal from "@/components/PromoteModal";
+import type { PromoteTargetItem } from "@/utils/adBilling";
 import { useSwipeGesture } from "@/hooks/useSwipeGesture";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
@@ -245,6 +247,7 @@ const TRENDING_HASHTAGS = [
 
 export default function ExploreScreen() {
   const router = useRouter();
+  const routeParams = useLocalSearchParams<{ initialTab?: string; focusEventId?: string; initialMarketSub?: string }>();
   const insets = useSafeAreaInsets();
   const topSafeInset = Math.max(insets.top, Platform.OS === "android" ? (StatusBar.currentHeight || 28) : 20);
   const { activeProfile, user, pets: myPets } = useAuth();
@@ -262,6 +265,10 @@ export default function ExploreScreen() {
   const [eventsList, setEventsList] = useState<ExploreEvent[]>(EXPLORE_EVENTS);
   const [liveProducts, setLiveProducts] = useState<ProductItem[]>(marketProducts);
   const [liveServices, setLiveServices] = useState<ServiceItem[]>(marketServices);
+  const [exploreAds, setExploreAds] = useState<any[]>([]);
+  const loggedExploreAdsRef = useRef<Set<string>>(new Set());
+  const handledFocusEventRef = useRef<string>("");
+  const [promoteTarget, setPromoteTarget] = useState<PromoteTargetItem | null>(null);
   const [remoteSearch, setRemoteSearch] = useState<ExploreSearchResponse | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [selectedHandler, setSelectedHandler] = useState<SearchHandlerResult | null>(null);
@@ -284,12 +291,16 @@ export default function ExploreScreen() {
 
   const syncExploreData = useCallback(async () => {
     try {
-      const [serverFeed, serverEvents, serverProds, serverSrvs] = await Promise.all([
+      const [serverFeed, serverEvents, serverProds, serverSrvs, serverExploreAds] = await Promise.all([
         api.getFeedPosts(1, 50).catch(() => []),
         api.getEvents().catch(() => null),
         api.getMarketplaceProducts().catch(() => null),
         api.getMarketplaceServices().catch(() => null),
+        api.getActiveAds("explore").catch(() => []),
       ]);
+      if (Array.isArray(serverExploreAds)) {
+        setExploreAds(serverExploreAds);
+      }
 
       // Merge Posts (local custom + server + fallback)
       let customPosts: FeedPost[] = [];
@@ -561,9 +572,151 @@ export default function ExploreScreen() {
     !!selectedAttendEvent ||
     !!selectedEventDetail ||
     !!selectedHandler ||
+    !!promoteTarget ||
     buyProductModalVisible ||
     bookServiceModalVisible ||
     detailModalVisible;
+
+  useEffect(() => {
+    if (routeParams.initialTab === "events" || routeParams.initialTab === "marketplace" || routeParams.initialTab === "trending") {
+      setActiveTab(routeParams.initialTab);
+    }
+    if (routeParams.initialMarketSub === "services" || routeParams.initialMarketSub === "products") {
+      setMarketSubTab(routeParams.initialMarketSub);
+    }
+    if (routeParams.focusEventId && handledFocusEventRef.current !== routeParams.focusEventId) {
+      const match = eventsList.find((e) => String(e.id) === String(routeParams.focusEventId));
+      if (match) {
+        handledFocusEventRef.current = routeParams.focusEventId;
+        setActiveTab("events");
+        setSelectedEventDetail(match);
+      }
+    }
+  }, [routeParams.initialTab, routeParams.initialMarketSub, routeParams.focusEventId, eventsList]);
+
+  const handleOpenPromotedAd = (ad: any) => {
+    api.recordAdClick(String(ad.id), user?.id);
+    if (ad.billingModel === "view") {
+      api.recordAdView(String(ad.id), user?.id);
+    }
+
+    if (ad.targetType === "product" && ad.targetId) {
+      const found = liveProducts.find((p) => String(p.id) === String(ad.targetId));
+      handleOpenProductDetail(
+        found || {
+          id: String(ad.targetId),
+          name: ad.title || "Promoted Product",
+          price: ad.ctaPrice || "$19.99",
+          rating: "5.0",
+          seller: ad.advertiserName || "Verified Seller",
+          sellerId: ad.ownerId || "",
+          image: ad.mediaUrl,
+          category: ad.category || "Pet Product",
+          description: ad.caption,
+        }
+      );
+    } else if (ad.targetType === "service" && ad.targetId) {
+      const found = liveServices.find((s) => String(s.id) === String(ad.targetId));
+      handleOpenServiceDetail(
+        found || {
+          id: String(ad.targetId),
+          name: ad.title || "Promoted Service",
+          price: ad.ctaPrice || "$45.00",
+          rating: "5.0",
+          provider: ad.advertiserName || "Top Rated Pro",
+          providerId: ad.ownerId || "",
+          image: ad.mediaUrl,
+          category: ad.category || "Pet Service",
+          description: ad.caption,
+        }
+      );
+    } else if (ad.targetType === "event" && ad.targetId) {
+      const found = eventsList.find((e) => String(e.id) === String(ad.targetId));
+      handleOpenEventDetail(
+        found || {
+          id: String(ad.targetId),
+          title: ad.title,
+          date: "Upcoming",
+          location: "See Event Details",
+          attendees: 1,
+          category: "meetup",
+          categoryLabel: ad.category || "Pet Event",
+          petType: "all",
+          description: ad.caption || "",
+          image: ad.mediaUrl,
+          organizerId: ad.ownerId,
+          organizerName: ad.advertiserName,
+        }
+      );
+    } else {
+      router.push({
+        pathname: "/(tabs)/",
+        params: ad.targetId ? { focusPostId: String(ad.targetId) } : undefined,
+      });
+    }
+  };
+
+  const visibleExploreAds = useMemo(() => {
+    const filtered = exploreAds.filter((ad) => {
+      if (activeTab === "events") return ad.targetType === "event";
+      if (activeTab === "marketplace") {
+        return marketSubTab === "products" ? ad.targetType === "product" : ad.targetType === "service";
+      }
+      return ad.targetType === "post" || ad.targetType === "external";
+    });
+    return filtered;
+  }, [exploreAds, activeTab, marketSubTab]);
+
+  useEffect(() => {
+    for (const ad of visibleExploreAds) {
+      const key = String(ad.id);
+      if (!loggedExploreAdsRef.current.has(key)) {
+        loggedExploreAdsRef.current.add(key);
+        api.recordAdImpression(key, user?.id);
+      }
+    }
+  }, [visibleExploreAds, user?.id]);
+
+  const renderPromotedSpotlight = (adsForSection: any[], label: string) => {
+    if (!adsForSection || adsForSection.length === 0) return null;
+    return (
+      <View style={styles.promotedSection}>
+        <View style={styles.sectionHeader}>
+          <View style={styles.sectionTitleRow}>
+            <Sparkles size={13} color="#2dd4bf" />
+            <Text style={styles.sectionTitle} numberOfLines={1}>{label}</Text>
+          </View>
+          <Text style={styles.promotedSponsorMeta}>Sponsored</Text>
+        </View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.promotedScroll}
+        >
+          {adsForSection.map((ad) => (
+            <TouchableOpacity
+              key={`promo_${ad.id}`}
+              style={styles.promotedCard}
+              onPress={() => handleOpenPromotedAd(ad)}
+              activeOpacity={0.85}
+            >
+              <View style={styles.promotedThumbWrap}>
+                <Image source={{ uri: ad.mediaUrl }} style={styles.promotedThumb} resizeMode="cover" />
+                <View style={styles.promotedBadgePill}>
+                  <Text style={styles.promotedBadgeText}>{ad.sponsorBadge || "Promoted"}</Text>
+                </View>
+              </View>
+              <View style={styles.promotedBody}>
+                <Text style={styles.promotedTitle} numberOfLines={1}>{ad.title}</Text>
+                <Text style={styles.promotedBy} numberOfLines={1}>by {ad.advertiserName}</Text>
+                <Text style={styles.promotedCta} numberOfLines={1}>{ad.ctaText || "View Details"}</Text>
+              </View>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      </View>
+    );
+  };
 
   const swipeHandlers = useSwipeGesture({
     enabled: !isAnyModalOpen,
@@ -1218,6 +1371,7 @@ export default function ExploreScreen() {
         {/* ============================================================== */}
         {activeTab === "trending" && (
           <View style={styles.tabContentContainer}>
+            {renderPromotedSpotlight(visibleExploreAds, "Promoted Spotlights")}
             {/* Trending Hashtags Bar */}
             <View style={styles.sectionHeader}>
               <View style={styles.sectionTitleRow}>
@@ -1309,6 +1463,7 @@ export default function ExploreScreen() {
         {/* ============================================================== */}
         {activeTab === "events" && (
           <View style={styles.tabContentContainer}>
+            {renderPromotedSpotlight(visibleExploreAds, "Promoted Events")}
             <View style={styles.sectionHeader}>
               <View style={styles.sectionTitleRow}>
                 <Calendar size={14} color="#06b6d4" />
@@ -1421,6 +1576,7 @@ export default function ExploreScreen() {
             </View>
 
             {/* Products Section (when Products option selected) */}
+            {marketSubTab === "products" && renderPromotedSpotlight(visibleExploreAds, "Sponsored Products")}
             {marketSubTab === "products" && (
               filteredProducts.length > 0 ? (
                 <View style={styles.marketGroup}>
@@ -1476,6 +1632,7 @@ export default function ExploreScreen() {
             )}
 
             {/* Services Section (Uniform 2-Column Grid when Services option selected) */}
+            {marketSubTab === "services" && renderPromotedSpotlight(visibleExploreAds, "Sponsored Services")}
             {marketSubTab === "services" && (
               filteredServices.length > 0 ? (
                 <View style={styles.marketGroup}>
@@ -1571,6 +1728,31 @@ export default function ExploreScreen() {
         event={selectedEventDetail}
         isAttending={selectedEventDetail ? !!rsvps[selectedEventDetail.id] : false}
         hasPurchasedTicket={selectedEventDetail ? !!purchasedTickets[selectedEventDetail.id] : false}
+        canPromote={Boolean(
+          user &&
+            selectedEventDetail &&
+            ((selectedEventDetail.organizerId &&
+              (String(selectedEventDetail.organizerId) === String(user.id) ||
+                String(selectedEventDetail.organizerId) === String(activeProfile?.id))) ||
+              (selectedEventDetail.organizerName &&
+                (selectedEventDetail.organizerName === user.name ||
+                  selectedEventDetail.organizerName === activeProfile?.name)))
+        )}
+        onPromotePress={(evt) => {
+          setSelectedEventDetail(null);
+          setPromoteTarget({
+            targetType: "event",
+            targetId: String(evt.id),
+            title: evt.title,
+            image: evt.image,
+            caption: `${evt.date} • ${evt.location}`,
+            category: evt.categoryLabel || evt.category || "Pet Event",
+            price: evt.isPaid ? evt.ticketPrice : "Free",
+            adType: "image",
+            advertiserName: evt.organizerName || activeProfile?.name || user?.name,
+            advertiserAvatar: evt.image || activeProfile?.avatar || user?.avatar,
+          });
+        }}
         onClose={() => setSelectedEventDetail(null)}
         onToggleAttend={handleToggleEventAttendance}
       />
@@ -1606,6 +1788,40 @@ export default function ExploreScreen() {
         visible={detailModalVisible}
         item={selectedDetailItem}
         type={detailModalType}
+        canPromote={Boolean(
+          user &&
+            selectedDetailItem &&
+            ((detailModalType === "product" &&
+              ((selectedDetailItem.sellerId &&
+                (String(selectedDetailItem.sellerId) === String(user.id) ||
+                  String(selectedDetailItem.sellerId) === String(activeProfile?.id))) ||
+                selectedDetailItem.seller === user.name ||
+                selectedDetailItem.seller === activeProfile?.name)) ||
+              (detailModalType === "service" &&
+                ((selectedDetailItem.providerId &&
+                  (String(selectedDetailItem.providerId) === String(user.id) ||
+                    String(selectedDetailItem.providerId) === String(activeProfile?.id))) ||
+                  selectedDetailItem.provider === user.name ||
+                  selectedDetailItem.provider === activeProfile?.name)))
+        )}
+        onPromote={() => {
+          if (!selectedDetailItem) return;
+          setPromoteTarget({
+            targetType: detailModalType,
+            targetId: String(selectedDetailItem.id),
+            title: selectedDetailItem.name,
+            image: selectedDetailItem.image,
+            caption: selectedDetailItem.description || selectedDetailItem.category,
+            category: selectedDetailItem.category || (detailModalType === "product" ? "Pet Product" : "Pet Service"),
+            price: selectedDetailItem.price,
+            adType: "image",
+            advertiserName:
+              (detailModalType === "product" ? selectedDetailItem.seller : selectedDetailItem.provider) ||
+              activeProfile?.name ||
+              user?.name,
+            advertiserAvatar: activeProfile?.avatar || user?.avatar,
+          });
+        }}
         onClose={() => setDetailModalVisible(false)}
         onAction={() => {
           if (detailModalType === "product") {
@@ -1613,6 +1829,17 @@ export default function ExploreScreen() {
           } else {
             handleBookService(selectedDetailItem);
           }
+        }}
+      />
+
+      {/* Promote Modal */}
+      <PromoteModal
+        visible={!!promoteTarget}
+        item={promoteTarget}
+        user={user}
+        onClose={() => setPromoteTarget(null)}
+        onLaunched={() => {
+          syncExploreData();
         }}
       />
 
@@ -2828,6 +3055,73 @@ const styles = StyleSheet.create({
   uniformAttendingBadgeText: {
     color: "#ffffff",
     fontSize: 10,
+    fontWeight: "800",
+  },
+  promotedSection: {
+    marginBottom: 14,
+  },
+  promotedSponsorMeta: {
+    color: "#2dd4bf",
+    fontSize: 10,
+    fontWeight: "700",
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+  },
+  promotedScroll: {
+    gap: 10,
+    paddingBottom: 2,
+  },
+  promotedCard: {
+    width: 170,
+    backgroundColor: "#161b22",
+    borderRadius: 12,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: "rgba(45, 212, 191, 0.35)",
+  },
+  promotedThumbWrap: {
+    width: "100%",
+    height: 92,
+    position: "relative",
+    backgroundColor: "#0d1117",
+  },
+  promotedThumb: {
+    width: "100%",
+    height: "100%",
+  },
+  promotedBadgePill: {
+    position: "absolute",
+    top: 6,
+    left: 6,
+    backgroundColor: "rgba(13, 17, 23, 0.88)",
+    borderWidth: 1,
+    borderColor: "#2dd4bf",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  promotedBadgeText: {
+    color: "#2dd4bf",
+    fontSize: 9,
+    fontWeight: "800",
+  },
+  promotedBody: {
+    padding: 8,
+  },
+  promotedTitle: {
+    color: "#ffffff",
+    fontSize: 12,
+    fontWeight: "700",
+    marginBottom: 2,
+  },
+  promotedBy: {
+    color: "#64748b",
+    fontSize: 10,
+    marginBottom: 4,
+  },
+  promotedCta: {
+    color: "#06b6d4",
+    fontSize: 10.5,
     fontWeight: "800",
   },
 });

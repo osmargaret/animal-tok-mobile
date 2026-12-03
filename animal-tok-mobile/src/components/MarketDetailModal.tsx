@@ -24,6 +24,7 @@ import {
   Truck,
   Sparkles,
   ShieldCheck,
+  TrendingUp,
 } from "lucide-react-native";
 import { ProductItem, ServiceItem } from "@/data/marketData";
 
@@ -31,6 +32,8 @@ interface MarketDetailModalProps {
   visible: boolean;
   item: (ProductItem & Partial<ServiceItem>) | (ServiceItem & Partial<ProductItem>) | null;
   type: "product" | "service";
+  canPromote?: boolean;
+  onPromote?: () => void;
   onClose: () => void;
   onAction: () => void;
 }
@@ -41,6 +44,8 @@ export const MarketDetailModal: React.FC<MarketDetailModalProps> = ({
   visible,
   item,
   type,
+  canPromote = false,
+  onPromote,
   onClose,
   onAction,
 }) => {
@@ -237,8 +242,21 @@ export const MarketDetailModal: React.FC<MarketDetailModalProps> = ({
 
           {/* Sticky Action Footer */}
           <View style={styles.footer}>
+            {canPromote && onPromote ? (
+              <TouchableOpacity
+                style={styles.promoteBtn}
+                onPress={() => {
+                  onClose();
+                  onPromote();
+                }}
+                activeOpacity={0.85}
+              >
+                <TrendingUp size={16} color="#2dd4bf" />
+                <Text style={styles.promoteBtnText}>Promote</Text>
+              </TouchableOpacity>
+            ) : null}
             <TouchableOpacity
-              style={[styles.actionBtn, !isProduct && { backgroundColor: "#10b981" }]}
+              style={[styles.actionBtn, { flex: 1 }, !isProduct && { backgroundColor: "#10b981" }]}
               onPress={() => {
                 onClose();
                 onAction();
@@ -499,11 +517,30 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   footer: {
+    flexDirection: "row",
+    gap: 10,
     paddingHorizontal: 18,
     paddingVertical: 14,
     borderTopWidth: 1,
     borderTopColor: "#1e293b",
     backgroundColor: "#0d1117",
+  },
+  promoteBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: "rgba(45, 212, 191, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(45, 212, 191, 0.45)",
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  promoteBtnText: {
+    color: "#2dd4bf",
+    fontSize: 14,
+    fontWeight: "800",
   },
   actionBtn: {
     flexDirection: "row",

@@ -1,23 +1,32 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, Image, TouchableOpacity, ScrollView, SafeAreaView, Alert } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Star, ShoppingCart, ShoppingBag, ChevronLeft, MessageCircle } from 'lucide-react-native';
+import { Star, ShoppingCart, ShoppingBag, ChevronLeft, MessageCircle, TrendingUp } from 'lucide-react-native';
 import { useAuth } from '@/contexts/AuthContext';
 import { BuyProductModal } from '@/components/BuyProductModal';
 import GuestAuthModal from '@/components/GuestAuthModal';
+import PromoteModal from '@/components/PromoteModal';
 import { useSwipeGesture } from '@/hooks/useSwipeGesture';
 
 export default function ProductDetailsModal() {
   const params = useLocalSearchParams();
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, activeProfile } = useAuth();
   const [orderModalVisible, setOrderModalVisible] = useState(false);
+  const [promoteVisible, setPromoteVisible] = useState(false);
   const [guestAuthVisible, setGuestAuthVisible] = useState(false);
   const [guestAuthTitle, setGuestAuthTitle] = useState("Join Animandler 🐾");
   const [guestAuthSubtitle, setGuestAuthSubtitle] = useState("");
 
   // Parse params
-  const { id, name, price, rating, seller, image, category } = params as Record<string, string>;
+  const { id, name, price, rating, seller, sellerId, image, category } = params as Record<string, string>;
+  const isOwner = Boolean(
+    user &&
+      ((sellerId && (String(sellerId) === String(user.id) || String(sellerId) === String(activeProfile?.id))) ||
+        (seller &&
+          (String(seller).toLowerCase().trim() === String(user.name || "").toLowerCase().trim() ||
+            String(seller).toLowerCase().trim() === String(activeProfile?.name || "").toLowerCase().trim())))
+  );
 
   const handleOrder = () => {
     if (!user) {
@@ -63,7 +72,7 @@ export default function ProductDetailsModal() {
   };
 
   const swipeHandlers = useSwipeGesture({
-    enabled: !orderModalVisible && !guestAuthVisible,
+    enabled: !orderModalVisible && !guestAuthVisible && !promoteVisible,
     onSwipeRight: () => {
       router.back();
     },
@@ -95,8 +104,20 @@ export default function ProductDetailsModal() {
           </View>
 
           <View style={styles.priceContainer}>
-            <Text style={styles.price}>{price}</Text>
-            <Text style={styles.stockStatus}>In Stock</Text>
+            <View>
+              <Text style={styles.price}>{price}</Text>
+              <Text style={styles.stockStatus}>In Stock</Text>
+            </View>
+            {isOwner && (
+              <TouchableOpacity
+                style={styles.promoteBtn}
+                onPress={() => setPromoteVisible(true)}
+                activeOpacity={0.85}
+              >
+                <TrendingUp size={14} color="#2dd4bf" />
+                <Text style={styles.promoteBtnText}>Promote Product</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           <View style={styles.descriptionSection}>
@@ -158,6 +179,23 @@ export default function ProductDetailsModal() {
         onClose={() => setGuestAuthVisible(false)}
         title={guestAuthTitle}
         subtitle={guestAuthSubtitle}
+      />
+
+      <PromoteModal
+        visible={promoteVisible}
+        user={user}
+        onClose={() => setPromoteVisible(false)}
+        item={{
+          targetType: "product",
+          targetId: id || "prod_1",
+          title: name || "Pet Product",
+          image,
+          price,
+          category: category || "Pet Product",
+          adType: "image",
+          advertiserName: seller || activeProfile?.name || user?.name,
+          advertiserAvatar: activeProfile?.avatar || user?.avatar,
+        }}
       />
     </SafeAreaView>
   );
@@ -335,5 +373,21 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 16,
     fontWeight: 'bold',
+  },
+  promoteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(45, 212, 191, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.45)',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+  },
+  promoteBtnText: {
+    color: '#2dd4bf',
+    fontSize: 12.5,
+    fontWeight: '800',
   },
 });

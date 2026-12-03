@@ -20,6 +20,11 @@ export interface FeedPost {
   // Sponsored Ad / Promoted Content Fields
   isAd?: boolean;
   adType?: 'video' | 'image' | 'audio';
+  targetType?: 'external' | 'post' | 'product' | 'event' | 'service' | 'sound';
+  targetId?: string;
+  ownerId?: string;
+  billingModel?: 'click' | 'view' | 'impression';
+  ctaPrice?: string;
   title?: string;
   advertiserName?: string;
   advertiserAvatar?: string;
