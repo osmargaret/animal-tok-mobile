@@ -262,10 +262,10 @@ export default function ExploreScreen() {
   const [searchFocused, setSearchFocused] = useState(false);
   const [rsvps, setRsvps] = useState<Record<string, boolean>>({});
   const [petDropdownOpen, setPetDropdownOpen] = useState(false);
-  const [livePosts, setLivePosts] = useState<FeedPost[]>(feedPosts);
-  const [eventsList, setEventsList] = useState<ExploreEvent[]>(EXPLORE_EVENTS);
-  const [liveProducts, setLiveProducts] = useState<ProductItem[]>(marketProducts);
-  const [liveServices, setLiveServices] = useState<ServiceItem[]>(marketServices);
+  const [livePosts, setLivePosts] = useState<FeedPost[]>([]);
+  const [eventsList, setEventsList] = useState<ExploreEvent[]>([]);
+  const [liveProducts, setLiveProducts] = useState<ProductItem[]>([]);
+  const [liveServices, setLiveServices] = useState<ServiceItem[]>([]);
   const [exploreAds, setExploreAds] = useState<any[]>([]);
   const loggedExploreAdsRef = useRef<Set<string>>(new Set());
   const handledFocusEventRef = useRef<string>("");
@@ -293,7 +293,7 @@ export default function ExploreScreen() {
   const syncExploreData = useCallback(async () => {
     try {
       const [serverFeed, serverEvents, serverProds, serverSrvs, serverExploreAds] = await Promise.all([
-        api.getFeedPosts(1, 50).catch(() => []),
+        api.getFeedPosts(1, 50).catch(() => null),
         api.getEvents().catch(() => null),
         api.getMarketplaceProducts().catch(() => null),
         api.getMarketplaceServices().catch(() => null),
@@ -303,7 +303,7 @@ export default function ExploreScreen() {
         setExploreAds(serverExploreAds);
       }
 
-      // Merge Posts (local custom + server + fallback)
+      // Merge Posts (local custom + live server; only fall back to static samples if offline/failed)
       let customPosts: FeedPost[] = [];
       try {
         const storedPosts = await AsyncStorage.getItem("animaltok_custom_posts");
@@ -312,7 +312,8 @@ export default function ExploreScreen() {
 
       const mergedPosts: FeedPost[] = [];
       const seenPostIds = new Set<string>();
-      for (const p of [...customPosts, ...(Array.isArray(serverFeed) ? serverFeed : []), ...feedPosts]) {
+      const postFallback = Array.isArray(serverFeed) ? serverFeed : feedPosts;
+      for (const p of [...customPosts, ...postFallback]) {
         const key = String(p.id);
         if (!seenPostIds.has(key) && !(p as any).isAd) {
           seenPostIds.add(key);
@@ -321,7 +322,7 @@ export default function ExploreScreen() {
       }
       setLivePosts(mergedPosts);
 
-      // Merge Products
+      // Merge Products (live server + custom; static sample fallback only if server unreachable)
       let customProds: any[] = [];
       try {
         const storedProds = await AsyncStorage.getItem("animaltok_custom_products");
@@ -329,7 +330,8 @@ export default function ExploreScreen() {
       } catch {}
       const mergedProds: ProductItem[] = [];
       const seenProdIds = new Set<string>();
-      for (const cp of [...customProds, ...(Array.isArray(serverProds) ? serverProds : []), ...marketProducts]) {
+      const prodSource = Array.isArray(serverProds) ? serverProds : marketProducts;
+      for (const cp of [...customProds, ...prodSource]) {
         const key = String(cp.id);
         if (!seenProdIds.has(key)) {
           seenProdIds.add(key);
@@ -338,7 +340,7 @@ export default function ExploreScreen() {
       }
       setLiveProducts(mergedProds);
 
-      // Merge Services
+      // Merge Services (live server + custom; static sample fallback only if server unreachable)
       let customSrvs: any[] = [];
       try {
         const storedSrvs = await AsyncStorage.getItem("animaltok_custom_services");
@@ -346,7 +348,8 @@ export default function ExploreScreen() {
       } catch {}
       const mergedSrvs: ServiceItem[] = [];
       const seenSrvIds = new Set<string>();
-      for (const cs of [...customSrvs, ...(Array.isArray(serverSrvs) ? serverSrvs : []), ...marketServices]) {
+      const srvSource = Array.isArray(serverSrvs) ? serverSrvs : marketServices;
+      for (const cs of [...customSrvs, ...srvSource]) {
         const key = String(cs.id);
         if (!seenSrvIds.has(key)) {
           seenSrvIds.add(key);
@@ -355,7 +358,7 @@ export default function ExploreScreen() {
       }
       setLiveServices(mergedSrvs);
 
-      // Merge Events
+      // Merge Events (live server + custom; static sample fallback only if server unreachable)
       let customEvts: any[] = [];
       try {
         const storedEvts = await AsyncStorage.getItem("animaltok_custom_events");
@@ -363,7 +366,8 @@ export default function ExploreScreen() {
       } catch {}
       const mergedEvts: ExploreEvent[] = [];
       const seenEvtIds = new Set<string>();
-      for (const ce of [...customEvts, ...(Array.isArray(serverEvents) ? serverEvents : []), ...EXPLORE_EVENTS]) {
+      const evtSource = Array.isArray(serverEvents) ? serverEvents : EXPLORE_EVENTS;
+      for (const ce of [...customEvts, ...evtSource]) {
         const key = String(ce.id);
         if (!seenEvtIds.has(key)) {
           seenEvtIds.add(key);

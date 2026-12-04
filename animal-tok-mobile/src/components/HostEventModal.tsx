@@ -18,6 +18,7 @@ import * as ImagePicker from "expo-image-picker";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { api, uploadMedia } from "@/services/api";
 import { useAuth } from "@/contexts/AuthContext";
+import { currencyForCountry, detectDefaultCountryCode, type BillingCurrency } from "@/utils/adBilling";
 
 interface HostEventModalProps {
   visible: boolean;
@@ -54,6 +55,7 @@ export default function HostEventModal({ visible, onClose, onEventCreated }: Hos
   const [description, setDescription] = useState("");
   const [imageUri, setImageUri] = useState<string | null>(null);
   const [isPaid, setIsPaid] = useState(false);
+  const [currency, setCurrency] = useState<BillingCurrency>(() => currencyForCountry(detectDefaultCountryCode()));
   const [ticketPrice, setTicketPrice] = useState("15.00");
   const [capacity, setCapacity] = useState("50");
   const [loading, setLoading] = useState(false);
@@ -91,8 +93,12 @@ export default function HostEventModal({ visible, onClose, onEventCreated }: Hos
       }
 
       const categoryLabel = CATEGORIES.find((c) => c.id === category)?.label || "Meetup";
+      const currencySymbol = currency === "NGN" ? "₦" : "$";
       const cleanPrice = parseFloat(ticketPrice.replace(/[^0-9.]/g, "")) || 0;
-      const formattedPrice = isPaid && cleanPrice > 0 ? `$${cleanPrice.toFixed(2)}` : "Free";
+      const formattedPrice =
+        isPaid && cleanPrice > 0
+          ? `${currencySymbol}${currency === "NGN" ? Math.round(cleanPrice).toLocaleString() : cleanPrice.toFixed(2)}`
+          : "Free";
 
       const payload = {
         title: title.trim(),
@@ -106,6 +112,7 @@ export default function HostEventModal({ visible, onClose, onEventCreated }: Hos
         organizerName: activeProfile?.name || user?.name || "Community Host",
         isPaid: Boolean(isPaid && cleanPrice > 0),
         ticketPrice: formattedPrice,
+        currency: currencySymbol,
         capacity: isPaid ? parseInt(capacity) || 50 : 100,
       };
 
@@ -275,14 +282,43 @@ export default function HostEventModal({ visible, onClose, onEventCreated }: Hos
             {/* Paid Event Details & Escrow Box */}
             {isPaid && (
               <View style={styles.paidFieldsBox}>
+                <View style={[styles.toggleRow, { marginBottom: 10 }]}>
+                  <TouchableOpacity
+                    style={[styles.toggleBtn, currency === "NGN" && styles.toggleBtnActive]}
+                    onPress={() => {
+                      setCurrency("NGN");
+                      if (ticketPrice === "15.00") setTicketPrice("5000");
+                    }}
+                  >
+                    <Text style={[styles.toggleBtnText, currency === "NGN" && styles.toggleBtnTextActive]}>
+                      ₦ NGN
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.toggleBtn, currency === "USD" && styles.toggleBtnActive]}
+                    onPress={() => {
+                      setCurrency("USD");
+                      if (ticketPrice === "5000") setTicketPrice("15.00");
+                    }}
+                  >
+                    <Text style={[styles.toggleBtnText, currency === "USD" && styles.toggleBtnTextActive]}>
+                      $ USD
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
                 <View style={styles.paidInputsRow}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.subFieldLabel}>Ticket Price ($)</Text>
+                    <Text style={styles.subFieldLabel}>Ticket Price ({currency === "NGN" ? "₦" : "$"})</Text>
                     <View style={styles.inputPrefixWrap}>
-                      <DollarSign size={15} color="#06b6d4" />
+                      {currency === "NGN" ? (
+                        <Text style={{ color: "#06b6d4", fontWeight: "800", fontSize: 15 }}>₦</Text>
+                      ) : (
+                        <DollarSign size={15} color="#06b6d4" />
+                      )}
                       <TextInput
                         style={styles.inputPrefixText}
-                        placeholder="15.00"
+                        placeholder={currency === "NGN" ? "5000" : "15.00"}
                         placeholderTextColor="#64748b"
                         keyboardType="numeric"
                         value={ticketPrice}

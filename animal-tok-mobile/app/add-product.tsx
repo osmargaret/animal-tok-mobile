@@ -20,6 +20,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { marketProducts, marketServices, type ProductItem, type ServiceItem } from "@/data/marketData";
 import { useAuth } from "@/contexts/AuthContext";
 import { uploadMedia, getAuthHeaders, getBaseUrl } from "@/services/api";
+import { currencyForCountry, detectDefaultCountryCode, type BillingCurrency } from "@/utils/adBilling";
 
 const PRODUCT_CATEGORIES = ["Accessories", "Food & Treats", "Toys", "Health", "Beds & Furniture"];
 const SERVICE_CATEGORIES = ["Grooming", "Training", "Dog Walking", "Vet Care", "Pet Boarding"];
@@ -32,6 +33,7 @@ export default function AddProductScreen() {
   const [type, setType] = useState<"product" | "service">(queryType === "service" ? "service" : "product");
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
+  const [currency, setCurrency] = useState<BillingCurrency>(() => currencyForCountry(detectDefaultCountryCode()));
   const [category, setCategory] = useState(queryType === "service" ? "Grooming" : "Accessories");
   const [description, setDescription] = useState("");
   const [location, setLocation] = useState("Austin, TX");
@@ -143,9 +145,14 @@ export default function AddProductScreen() {
         if (uploaded) finalImage = uploaded;
       }
 
-      // Format price cleanly
+      // Format price cleanly with selected currency symbol (₦ or $)
+      const currencySymbol = currency === "NGN" ? "₦" : "$";
       const cleanNumeric = price.replace(/[^0-9.]/g, "") || "10";
-      const displayPrice = price.trim().startsWith("$") ? price.trim() : `$${price.trim()}`;
+      const trimmedPrice = price.trim();
+      const displayPrice =
+        trimmedPrice.startsWith("₦") || trimmedPrice.startsWith("$")
+          ? trimmedPrice
+          : `${currencySymbol}${trimmedPrice}`;
 
       const parsedTypes = productTypes.split(",").map((s) => s.trim()).filter(Boolean);
       const parsedSizes = productSizes.split(",").map((s) => s.trim()).filter(Boolean);
@@ -166,6 +173,7 @@ export default function AddProductScreen() {
           ? {
               title: name.trim(),
               price: parseFloat(cleanNumeric),
+              currency: currencySymbol,
               category: category.trim() || "General",
               image: finalImage,
               description: description.trim() || "Premium pet quality item.",
@@ -370,16 +378,50 @@ export default function AddProductScreen() {
             </View>
           </View>
 
-          {/* Price */}
+          {/* Currency & Price */}
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>Price</Text>
+            <Text style={styles.label}>Currency</Text>
+            <View style={styles.modeRow}>
+              <TouchableOpacity
+                style={[styles.modePill, currency === "NGN" && styles.modePillActive]}
+                onPress={() => setCurrency("NGN")}
+              >
+                <Text style={[styles.modeText, currency === "NGN" && styles.modeTextActive]}>
+                  ₦ NGN (Naira)
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modePill, currency === "USD" && styles.modePillActive]}
+                onPress={() => setCurrency("USD")}
+              >
+                <Text style={[styles.modeText, currency === "USD" && styles.modeTextActive]}>
+                  $ USD (Dollar)
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={styles.inputGroup}>
+            <Text style={styles.label}>Price ({currency === "NGN" ? "₦" : "$"})</Text>
             <View style={styles.inputWrapper}>
-              <DollarSign size={16} color="#64748b" />
+              {currency === "NGN" ? (
+                <Text style={{ color: "#2dd4bf", fontWeight: "800", fontSize: 16 }}>₦</Text>
+              ) : (
+                <DollarSign size={16} color="#2dd4bf" />
+              )}
               <TextInput
                 style={styles.input}
                 value={price}
                 onChangeText={setPrice}
-                placeholder={type === "product" ? "19.99" : "50.00 / session"}
+                placeholder={
+                  currency === "NGN"
+                    ? type === "product"
+                      ? "7500"
+                      : "15000 / session"
+                    : type === "product"
+                    ? "19.99"
+                    : "50.00 / session"
+                }
                 placeholderTextColor="#64748b"
                 keyboardType={type === "product" ? "numeric" : "default"}
               />

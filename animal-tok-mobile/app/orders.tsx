@@ -160,14 +160,10 @@ export default function OrdersScreen() {
     setLoading(true);
     try {
       const raw = await AsyncStorage.getItem("animaltok_product_orders");
-      let list: Order[] = raw ? JSON.parse(raw) : [];
-      if (!Array.isArray(list) || list.length === 0) {
-        list = DEFAULT_ORDERS;
-        await AsyncStorage.setItem("animaltok_product_orders", JSON.stringify(DEFAULT_ORDERS));
-      }
-      setOrders(list);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setOrders(Array.isArray(parsed) ? parsed : []);
     } catch {
-      setOrders(DEFAULT_ORDERS);
+      setOrders([]);
     } finally {
       setLoading(false);
     }
