@@ -14,44 +14,53 @@ import {
 import {
   X,
   TrendingUp,
-  CreditCard,
+  Coins,
   Pause,
   Play,
   Trash2,
   Eye,
   MousePointerClick,
   BarChart2,
+  Copy,
+  MapPin,
 } from "lucide-react-native";
 import { api } from "@/services/api";
-import { BillingCurrency, SavedCardSummary, formatAdMoney } from "@/utils/adBilling";
+import { detectDefaultCountryCode, formatLocationSummary } from "@/utils/adBilling";
 
 interface PromotionsManagerModalProps {
   visible: boolean;
   userId?: string;
   onClose: () => void;
+  onDuplicateCampaign?: (campaign: any) => void;
 }
 
 export default function PromotionsManagerModal({
   visible,
   userId,
   onClose,
+  onDuplicateCampaign,
 }: PromotionsManagerModalProps) {
   const [loading, setLoading] = useState(false);
   const [campaigns, setCampaigns] = useState<any[]>([]);
-  const [charges, setCharges] = useState<any[]>([]);
-  const [cards, setCards] = useState<SavedCardSummary[]>([]);
+  const [tokenBalance, setTokenBalance] = useState<number>(0);
+  const [countryCode, setCountryCode] = useState<string>(detectDefaultCountryCode());
 
   const loadData = async () => {
     if (!userId) return;
     setLoading(true);
     try {
-      const [promoRes, cardsRes] = await Promise.all([
+      const detected = detectDefaultCountryCode();
+      const [promoRes, walletRes] = await Promise.all([
         api.getMyPromotions(userId),
-        api.getSavedCards(userId),
+        api.getTokenWallet(detected),
       ]);
       setCampaigns(promoRes.campaigns || []);
-      setCharges(promoRes.charges || []);
-      setCards(cardsRes || []);
+      if (typeof walletRes?.tokenBalance === "number") {
+        setTokenBalance(walletRes.tokenBalance);
+      }
+      if (walletRes?.countryCode) {
+        setCountryCode(String(walletRes.countryCode).toUpperCase());
+      }
     } finally {
       setLoading(false);
     }
@@ -59,7 +68,7 @@ export default function PromotionsManagerModal({
 
   useEffect(() => {
     if (visible && userId) {
-      loadData();
+      void loadData();
     }
   }, [visible, userId]);
 
@@ -68,7 +77,7 @@ export default function PromotionsManagerModal({
     const nextStatus = ad.status === "active" ? "paused" : "active";
     try {
       await api.updatePromotion(ad.id, { userId, status: nextStatus });
-      loadData();
+      void loadData();
     } catch (e: any) {
       Alert.alert("Update Failed", e.message || "Could not update promotion.");
     }
@@ -77,8 +86,8 @@ export default function PromotionsManagerModal({
   const handleDeleteCampaign = (ad: any) => {
     if (!userId) return;
     Alert.alert(
-      "End & Remove Promotion",
-      `Remove "${ad.title}"? Any remaining unbilled charges will be settled.`,
+      "End & Remove Boost",
+      `Remove "${ad.title}" from your active campaigns?`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -87,7 +96,7 @@ export default function PromotionsManagerModal({
           onPress: async () => {
             try {
               await api.deletePromotion(ad.id, userId);
-              loadData();
+              void loadData();
             } catch (e: any) {
               Alert.alert("Delete Failed", e.message || "Could not remove promotion.");
             }
@@ -97,19 +106,13 @@ export default function PromotionsManagerModal({
     );
   };
 
-  const handleRemoveCard = async (card: SavedCardSummary) => {
-    if (!userId) return;
-    const ok = await api.deleteSavedCard(card.id, userId);
-    if (ok) loadData();
-  };
-
   return (
     <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={onClose}>
       <SafeAreaView style={styles.container}>
         <View style={styles.header}>
           <View style={styles.headerTitleRow}>
             <BarChart2 size={18} color="#2dd4bf" />
-            <Text style={styles.headerTitle}>My Promotions & Billing</Text>
+            <Text style={styles.headerTitle}>My Boosts & Tokens</Text>
           </View>
           <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
             <X size={18} color="#ffffff" />
@@ -122,53 +125,37 @@ export default function PromotionsManagerModal({
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-            {/* Saved Cards */}
-            <Text style={styles.sectionTitle}>Saved Billing Cards ({cards.length})</Text>
-            {cards.length === 0 ? (
-              <View style={styles.emptyCardBox}>
-                <Text style={styles.emptyText}>
-                  No payment card linked yet. Tap "Promote" on any product, service, event, or video to add one via Paystack.
+            {/* Token Wallet Card */}
+            <View style={styles.cardRow}>
+              <Coins size={18} color="#2dd4bf" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cardLabel}>
+                  Boost Token Balance: {tokenBalance.toLocaleString()} Tokens
+                </Text>
+                <Text style={styles.cardSub}>
+                  Billed automatically in your region currency. Tap New State on any boost to run it in another state.
                 </Text>
               </View>
-            ) : (
-              cards.map((c) => (
-                <View key={c.id} style={styles.cardRow}>
-                  <CreditCard size={16} color="#2dd4bf" />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.cardLabel}>
-                      {String(c.cardType || "Card").toUpperCase()} •••• {c.last4} ({c.currency})
-                    </Text>
-                    <Text style={styles.cardSub}>
-                      Exp {c.expMonth}/{c.expYear} • {c.email}
-                    </Text>
-                  </View>
-                  <TouchableOpacity onPress={() => handleRemoveCard(c)}>
-                    <Trash2 size={15} color="#f59e0b" />
-                  </TouchableOpacity>
-                </View>
-              ))
-            )}
+            </View>
 
             {/* Campaigns */}
-            <Text style={[styles.sectionTitle, { marginTop: 18 }]}>
+            <Text style={[styles.sectionTitle, { marginTop: 14 }]}>
               Active & Past Boosts ({campaigns.length})
             </Text>
             {campaigns.length === 0 ? (
               <View style={styles.emptyCardBox}>
                 <TrendingUp size={26} color="#06b6d4" style={{ marginBottom: 6 }} />
                 <Text style={styles.emptyText}>
-                  No active promotions yet. Boost any of your products, services, events, or videos to reach users on Home & Explore!
+                  No active promotions yet. Boost your posts, profile, products, services, or events to grow on Animandler!
                 </Text>
               </View>
             ) : (
               campaigns.map((ad) => {
-                const curr: BillingCurrency = ad.currency === "USD" ? "USD" : "NGN";
-                const spent = Number(ad.spentAmount || 0);
-                const cap = Number(ad.budgetCap || 1);
-                const pending = Number(ad.pendingCharge || 0);
-                const threshold = Number(ad.chargeThreshold || (curr === "NGN" ? 2500 : 10));
                 const isPaused = ad.status === "paused";
                 const isCompleted = ad.status === "completed";
+                const locText = formatLocationSummary(ad.locationPreference, ad.countryCode || countryCode);
+                const reachCap = Number(ad.targetReach || 0);
+                const tokensUsed = Number(ad.tokensSpent || 0);
 
                 return (
                   <View key={ad.id} style={styles.campaignCard}>
@@ -195,10 +182,12 @@ export default function PromotionsManagerModal({
                         <Text style={styles.campaignTitle} numberOfLines={1}>
                           {ad.title}
                         </Text>
-                        <Text style={styles.rateMeta}>
-                          {formatAdMoney(ad.unitRate || 0, curr)} / {ad.billingModel || "click"} •{" "}
-                          {(ad.placements || ["feed", "explore"]).join(" & ")}
-                        </Text>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginTop: 2 }}>
+                          <MapPin size={10} color="#2dd4bf" />
+                          <Text style={[styles.rateMeta, { marginTop: 0 }]} numberOfLines={1}>
+                            {locText} • {(ad.placements || ["feed", "explore"]).join(" & ")}
+                          </Text>
+                        </View>
                       </View>
                     </View>
 
@@ -207,7 +196,9 @@ export default function PromotionsManagerModal({
                       <View style={styles.metricCell}>
                         <Eye size={13} color="#06b6d4" />
                         <Text style={styles.metricVal}>{ad.impressions || 0}</Text>
-                        <Text style={styles.metricLbl}>Impressions</Text>
+                        <Text style={styles.metricLbl}>
+                          {reachCap > 0 ? `/ ${reachCap.toLocaleString()} Reach` : "Reach"}
+                        </Text>
                       </View>
                       <View style={styles.metricCell}>
                         <Play size={13} color="#2dd4bf" />
@@ -217,24 +208,38 @@ export default function PromotionsManagerModal({
                       <View style={styles.metricCell}>
                         <MousePointerClick size={13} color="#f59e0b" />
                         <Text style={styles.metricVal}>{ad.clicks || 0}</Text>
-                        <Text style={styles.metricLbl}>Clicks</Text>
+                        <Text style={styles.metricLbl}>Actions</Text>
                       </View>
                     </View>
 
-                    {/* Spend & Threshold Bar */}
+                    {/* Goal & Tokens summary (no rates shown) */}
                     <View style={styles.billingBox}>
                       <Text style={styles.billingLine}>
-                        Spend: <Text style={styles.billingVal}>{formatAdMoney(spent, curr)}</Text> /{" "}
-                        {formatAdMoney(cap, curr)}
+                        Action: <Text style={styles.billingVal}>{ad.ctaText || "Learn More"}</Text>
                       </Text>
-                      <Text style={styles.billingLine}>
-                        Unbilled threshold: <Text style={styles.billingVal}>{formatAdMoney(pending, curr)}</Text> /{" "}
-                        {formatAdMoney(threshold, curr)}
-                      </Text>
+                      {tokensUsed > 0 && (
+                        <Text style={styles.billingLine}>
+                          Tokens: <Text style={styles.billingVal}>{tokensUsed.toLocaleString()}</Text>
+                        </Text>
+                      )}
                     </View>
 
                     {/* Controls */}
                     <View style={styles.actionsRow}>
+                      {onDuplicateCampaign && (
+                        <TouchableOpacity
+                          style={[
+                            styles.actionBtn,
+                            { borderWidth: 1, borderColor: "rgba(45, 212, 191, 0.35)" },
+                          ]}
+                          onPress={() => onDuplicateCampaign(ad)}
+                        >
+                          <Copy size={13} color="#2dd4bf" />
+                          <Text style={[styles.actionBtnText, { color: "#2dd4bf" }]}>
+                            New State
+                          </Text>
+                        </TouchableOpacity>
+                      )}
                       {!isCompleted && (
                         <TouchableOpacity
                           style={styles.actionBtn}
@@ -264,26 +269,6 @@ export default function PromotionsManagerModal({
                   </View>
                 );
               })
-            )}
-
-            {/* Recent Charges */}
-            {charges.length > 0 && (
-              <>
-                <Text style={[styles.sectionTitle, { marginTop: 18 }]}>Auto-Charge History</Text>
-                {charges.map((ch) => (
-                  <View key={ch.id} style={styles.chargeRow}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.chargeAmount}>
-                        {formatAdMoney(ch.amount, ch.currency === "USD" ? "USD" : "NGN")} •{" "}
-                        {ch.status.toUpperCase()}
-                      </Text>
-                      <Text style={styles.chargeMeta}>
-                        {ch.reason} {ch.reference ? `• Ref ${ch.reference}` : ""}
-                      </Text>
-                    </View>
-                  </View>
-                ))}
-              </>
             )}
           </ScrollView>
         )}
@@ -332,12 +317,12 @@ const styles = StyleSheet.create({
     backgroundColor: "#161b22",
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "#1e293b",
+    borderColor: "rgba(45, 212, 191, 0.3)",
     padding: 12,
     marginBottom: 8,
   },
-  cardLabel: { color: "#ffffff", fontSize: 13, fontWeight: "700" },
-  cardSub: { color: "#64748b", fontSize: 11, marginTop: 2 },
+  cardLabel: { color: "#ffffff", fontSize: 13.5, fontWeight: "800" },
+  cardSub: { color: "#94a3b8", fontSize: 11, marginTop: 2 },
   campaignCard: {
     backgroundColor: "#161b22",
     borderRadius: 14,
@@ -356,7 +341,7 @@ const styles = StyleSheet.create({
   statusDone: { backgroundColor: "rgba(100, 116, 139, 0.25)" },
   statusText: { color: "#ffffff", fontSize: 9.5, fontWeight: "800" },
   campaignTitle: { color: "#ffffff", fontSize: 13.5, fontWeight: "700" },
-  rateMeta: { color: "#94a3b8", fontSize: 11, marginTop: 2 },
+  rateMeta: { color: "#94a3b8", fontSize: 11, flex: 1 },
   metricsRow: {
     flexDirection: "row",
     backgroundColor: "#0d1117",
@@ -374,7 +359,13 @@ const styles = StyleSheet.create({
   },
   billingLine: { color: "#94a3b8", fontSize: 11 },
   billingVal: { color: "#2dd4bf", fontWeight: "700" },
-  actionsRow: { flexDirection: "row", gap: 8, borderTopWidth: 1, borderTopColor: "#1e293b", paddingTop: 8 },
+  actionsRow: {
+    flexDirection: "row",
+    gap: 8,
+    borderTopWidth: 1,
+    borderTopColor: "#1e293b",
+    paddingTop: 8,
+  },
   actionBtn: {
     flex: 1,
     flexDirection: "row",
@@ -386,15 +377,4 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   actionBtnText: { color: "#94a3b8", fontSize: 11.5, fontWeight: "700" },
-  chargeRow: {
-    backgroundColor: "#161b22",
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 6,
-    borderWidth: 1,
-    borderColor: "#1e293b",
-  },
-  chargeAmount: { color: "#ffffff", fontSize: 12.5, fontWeight: "700" },
-  chargeMeta: { color: "#64748b", fontSize: 11, marginTop: 2 },
 });
-

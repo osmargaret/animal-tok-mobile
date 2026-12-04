@@ -31,6 +31,13 @@ import { useRouter } from "expo-router";
 import type { FeedPost } from "@/data/feedData";
 import { api } from "@/services/api";
 import { useAuth } from "@/contexts/AuthContext";
+import {
+  ensureForegroundAudioMode,
+  isAppForeground,
+  registerFeedSound,
+  subscribeAppForeground,
+  unloadSoundSafely,
+} from "@/utils/audioSession";
 
 interface VerticalAdCardProps {
   post: FeedPost;
@@ -46,7 +53,16 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
   const [isSaved, setIsSaved] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [audioPlaying, setAudioPlaying] = useState(isActive);
+  const [ctaDoneLabel, setCtaDoneLabel] = useState<string | null>(null);
+  const [appActive, setAppActive] = useState(isAppForeground());
   const soundObjRef = useRef<Audio.Sound | null>(null);
+  const audioTokenRef = useRef(0);
+
+  useEffect(() => {
+    return subscribeAppForeground(setAppActive);
+  }, []);
+
+  const effectiveActive = isActive && appActive;
 
   // Subtle breathing / Ken-Burns animation for Image Ads
   const scaleAnim = useRef(new Animated.Value(1)).current;
@@ -83,20 +99,22 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
     p.muted = isMuted;
   });
 
-  // Sync Video playback with isActive
+  // Sync Video playback with effectiveActive
   useEffect(() => {
     if (adType === "video" && player) {
-      if (isActive) {
-        player.play();
-      } else {
-        player.pause();
-      }
+      try {
+        if (effectiveActive) {
+          player.play();
+        } else {
+          player.pause();
+        }
+      } catch {}
     }
-  }, [isActive, player, adType]);
+  }, [effectiveActive, player, adType]);
 
   // Image Ken-Burns zoom effect
   useEffect(() => {
-    if (adType === "image" && isActive) {
+    if (adType === "image" && effectiveActive) {
       Animated.loop(
         Animated.sequence([
           Animated.timing(scaleAnim, {
@@ -116,13 +134,14 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
     } else {
       scaleAnim.setValue(1);
     }
-  }, [isActive, adType]);
+  }, [effectiveActive, adType]);
 
   // Audio spinning vinyl effect & playback
   useEffect(() => {
-    let sound: Audio.Sound | null = null;
+    let isCancelled = false;
+    const myToken = ++audioTokenRef.current;
 
-    if (adType === "audio") {
+    if (adType === "audio" && effectiveActive) {
       Animated.loop(
         Animated.timing(spinAnim, {
           toValue: 1,
@@ -132,17 +151,27 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
         })
       ).start();
 
-      if (isActive && post.audioUrl) {
+      if (post.audioUrl) {
         (async () => {
           try {
-            await Audio.setAudioModeAsync({ playsInSilentModeIOS: true });
+            await ensureForegroundAudioMode();
+            if (isCancelled || audioTokenRef.current !== myToken || !isAppForeground()) {
+              return;
+            }
             const { sound: s } = await Audio.Sound.createAsync(
               { uri: post.audioUrl! },
-              { shouldPlay: true, isLooping: true, isMuted }
+              { shouldPlay: false, isLooping: true, isMuted }
             );
-            sound = s;
+            if (isCancelled || audioTokenRef.current !== myToken || !isAppForeground()) {
+              await unloadSoundSafely(s);
+              return;
+            }
+            registerFeedSound(s);
             soundObjRef.current = s;
-            setAudioPlaying(true);
+            await s.playAsync().catch(() => {});
+            if (!isCancelled && audioTokenRef.current === myToken) {
+              setAudioPlaying(true);
+            }
           } catch (e) {
             console.warn("Audio ad play error:", e);
           }
@@ -151,13 +180,16 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
     }
 
     return () => {
-      if (sound) {
-        sound.unloadAsync().catch(() => {});
-      }
+      isCancelled = true;
+      audioTokenRef.current += 1;
+      const existing = soundObjRef.current;
       soundObjRef.current = null;
+      if (existing) {
+        void unloadSoundSafely(existing);
+      }
       setAudioPlaying(false);
     };
-  }, [isActive, adType, post.audioUrl]);
+  }, [effectiveActive, adType, post.audioUrl]);
 
   // Sync mute state
   useEffect(() => {
@@ -171,6 +203,69 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
 
   const handleCtaPress = async () => {
     api.recordAdClick(String(post.id), user?.id);
+    const action = post.ctaAction;
+
+    if (action === "visit_link" && post.ctaUrl) {
+      const targetUrl = String(post.ctaUrl).trim();
+      try {
+        const supported = await Linking.canOpenURL(targetUrl);
+        await Linking.openURL(supported ? targetUrl : "https://animandler.com");
+      } catch (e) {
+        console.warn("Failed to open Visit Link URL:", e);
+      }
+      return;
+    }
+
+    if (action === "message") {
+      if (!user) {
+        router.push({ pathname: "/auth", params: { mode: "signup" } });
+        return;
+      }
+      const recipientId = String(post.ownerId || post.targetId || post.id);
+      router.push({
+        pathname: "/(tabs)/message/[id]",
+        params: {
+          id: `dm_${recipientId}`,
+          recipientId,
+          name: post.advertiserName || post.title || "Creator",
+          avatar: post.advertiserAvatar || "🐾",
+        },
+      });
+      return;
+    }
+
+    if (action === "like" && post.targetId) {
+      if (!user) {
+        router.push({ pathname: "/auth", params: { mode: "signup" } });
+        return;
+      }
+      try {
+        await api.likePost(String(post.targetId), user.id);
+        setIsLiked(true);
+        setLikeCount((prev) => prev + 1);
+        setCtaDoneLabel("❤️ Liked!");
+      } catch {}
+      return;
+    }
+
+    if (action === "follow" && post.targetId) {
+      if (!user) {
+        router.push({ pathname: "/auth", params: { mode: "signup" } });
+        return;
+      }
+      try {
+        await api.toggleFollow(String(post.targetId), user.id);
+        setCtaDoneLabel("✓ Following");
+      } catch {}
+      return;
+    }
+
+    if (action === "watch" && player) {
+      try {
+        player.play();
+      } catch {}
+      return;
+    }
 
     // Route promoted in-app items straight into their detail / booking / purchase screens
     if (post.targetType === "product" && post.targetId) {
@@ -211,6 +306,10 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
         pathname: "/(tabs)/explore",
         params: { initialTab: "events", focusEventId: String(post.targetId) },
       });
+      return;
+    }
+    if (post.targetType === "profile" && post.targetId) {
+      router.push(`/animal/${post.targetId}` as const);
       return;
     }
     if (post.targetType === "post" && post.targetId) {
@@ -379,7 +478,7 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
           onPress={handleCtaPress}
           activeOpacity={0.85}
         >
-          <Text style={styles.ctaButtonText}>{post.ctaText || "Learn More"}</Text>
+          <Text style={styles.ctaButtonText}>{ctaDoneLabel || post.ctaText || "Learn More"}</Text>
           <ExternalLink size={16} color="#ffffff" />
         </TouchableOpacity>
       </View>

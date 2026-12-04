@@ -254,6 +254,8 @@ function mapServerPostToFeedPost(p: any): FeedPost {
     sponsorBadge: p.sponsorBadge || "Sponsored",
     ctaText: p.ctaText || "Learn More",
     ctaUrl: p.ctaUrl,
+    ctaAction: p.ctaAction,
+    targetReach: p.targetReach,
     category: p.category,
     mediaUrl: normalizeMediaUrl(p.mediaUrl) || p.mediaUrl,
     filterId: p.filterId || p.filter_id,
@@ -792,16 +794,71 @@ export const api = {
   },
 
   /**
-   * Fetch selectable ad pricing options for a country ('NG' -> NGN, else -> USD)
+   * Fetch selectable ad pricing & Boost Token balance for the user's auto-detected country
    */
-  getAdPricing: async (countryCode = "NG") => {
+  getAdPricing: async (countryCode?: string) => {
     try {
-      const res = await fetch(`${BASE_URL}/ads/pricing?countryCode=${encodeURIComponent(countryCode)}`);
+      const qs = countryCode ? `?countryCode=${encodeURIComponent(countryCode)}` : "";
+      const res = await fetch(`${BASE_URL}/ads/pricing${qs}`, {
+        headers: await getAuthHeaders(),
+      });
       if (!res.ok) return null;
       return await res.json();
     } catch {
       return null;
     }
+  },
+
+  /**
+   * Fetch authenticated user's Boost Token wallet & local currency packs
+   */
+  getTokenWallet: async (countryCode?: string) => {
+    try {
+      const qs = countryCode ? `?countryCode=${encodeURIComponent(countryCode)}` : "";
+      const res = await fetch(`${BASE_URL}/payments/tokens${qs}`, {
+        headers: await getAuthHeaders(),
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Initialize Paystack checkout to purchase Boost Tokens in user's local currency
+   */
+  initializeTokenPurchase: async (payload: {
+    tokens: number;
+    email?: string;
+    countryCode?: string;
+    callback_url?: string;
+  }) => {
+    const res = await fetch(`${BASE_URL}/payments/tokens/initialize`, {
+      method: "POST",
+      headers: await getAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.status) {
+      throw new Error(data.error || "Could not start token purchase");
+    }
+    return data;
+  },
+
+  /**
+   * Verify Paystack token top-up reference and credit user's token balance
+   */
+  verifyTokenPurchase: async (reference: string) => {
+    const res = await fetch(
+      `${BASE_URL}/payments/tokens/verify/${encodeURIComponent(reference)}`,
+      { headers: await getAuthHeaders() }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.status) {
+      throw new Error(data.error || "Token payment verification pending");
+    }
+    return data;
   },
 
   /**
@@ -830,16 +887,22 @@ export const api = {
   },
 
   /**
-   * Launch a self-serve promotion using saved Paystack card
+   * Launch a self-serve promotion using Boost Tokens & Reach / Targeting selections
    */
   promoteItem: async (payload: {
     userId: string;
-    targetType: "product" | "service" | "event" | "post";
+    targetType: "product" | "service" | "event" | "post" | "profile";
     targetId: string;
-    billingModel: "click" | "view" | "impression";
-    unitRate: number;
-    budgetCap: number;
-    countryCode: string;
+    ctaAction?: "like" | "watch" | "follow" | "attend" | "book" | "order" | "message" | "visit_link";
+    ctaUrl?: string;
+    targetReach?: number;
+    locationScope?: string;
+    locationPreference?: string;
+    petHandlerPreference?: string[];
+    billingModel?: "click" | "view" | "impression";
+    unitRate?: number;
+    budgetCap?: number;
+    countryCode?: string;
     placements: ("feed" | "explore")[];
     paymentMethodId?: string;
     title?: string;
@@ -861,6 +924,9 @@ export const api = {
     if (!res.ok) {
       const err: any = new Error(data.error || "Failed to launch promotion");
       err.requiresCard = Boolean(data.requiresCard);
+      err.requiresTokens = Boolean(data.requiresTokens);
+      err.requiredTokens = data.requiredTokens;
+      err.tokenBalance = data.tokenBalance;
       err.status = res.status;
       throw err;
     }

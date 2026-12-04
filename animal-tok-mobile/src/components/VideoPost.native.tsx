@@ -23,6 +23,13 @@ import { useAuth } from "@/contexts/AuthContext";
 import { formatRelativeTime } from "@/utils/timeAgo";
 import { getFilterById } from "@/data/filters";
 import { isPostSavedForProfile, toggleSavedPostForProfile } from "@/utils/savedPosts";
+import {
+  ensureForegroundAudioMode,
+  isAppForeground,
+  registerFeedSound,
+  subscribeAppForeground,
+  unloadSoundSafely,
+} from "@/utils/audioSession";
 
 interface VideoPostProps {
   post: FeedPost;
@@ -51,11 +58,18 @@ export default function VideoPost({
   const [isSaved, setIsSaved] = useState(false);
   const [savesCount, setSavesCount] = useState(Number(post?.saves ?? (post as any)?.savesCount ?? 0));
   const [isPlaying, setIsPlaying] = useState(isActive);
+  const [appActive, setAppActive] = useState(isAppForeground());
   const [isMuted, setIsMuted] = useState(false);
   const [showMuteToast, setShowMuteToast] = useState(false);
   const muteToastTimer = useRef<any>(null);
   const [showPlayPulse, setShowPlayPulse] = useState(false);
   const scaleAnim = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    return subscribeAppForeground(setAppActive);
+  }, []);
+
+  const effectiveActive = isActive && appActive;
 
   // Sync real-time post stats when post changes & check saved state
   useEffect(() => {
@@ -92,8 +106,8 @@ export default function VideoPost({
   });
 
   useEffect(() => {
-    setIsPlaying(isActive);
-    if (!isActive) {
+    setIsPlaying(effectiveActive);
+    if (!effectiveActive) {
       if (isVideo && player) {
         try {
           player.pause();
@@ -103,13 +117,13 @@ export default function VideoPost({
       if (webAudioRef.current) {
         try {
           webAudioRef.current.pause();
-          webAudioRef.current.currentTime = 0;
+          if (!isActive) webAudioRef.current.currentTime = 0;
         } catch (e) {}
       }
       if (nativeSoundRef.current) {
         try {
           nativeSoundRef.current.pauseAsync().catch(() => {});
-          nativeSoundRef.current.setPositionAsync(0).catch(() => {});
+          if (!isActive) nativeSoundRef.current.setPositionAsync(0).catch(() => {});
         } catch (e) {}
       }
     } else {
@@ -130,7 +144,7 @@ export default function VideoPost({
         } catch (e) {}
       }
     }
-  }, [isActive, isVideo, player, isMuted, post.audioUrl]);
+  }, [effectiveActive, isActive, isVideo, player, isMuted, post.audioUrl]);
 
   useEffect(() => {
     if (player && isVideo) {
@@ -141,12 +155,45 @@ export default function VideoPost({
   // Audio track playback for both images with audio and videos with custom sound
   const webAudioRef = useRef<any>(null);
   const nativeSoundRef = useRef<Audio.Sound | null>(null);
+  const audioLoadTokenRef = useRef(0);
+  const loadedAudioUrlRef = useRef<string | undefined>(undefined);
+
+  // Unload prior native/web sound immediately if FlashList recycles this cell to a different audioUrl
+  useEffect(() => {
+    if (loadedAudioUrlRef.current !== post.audioUrl) {
+      audioLoadTokenRef.current += 1;
+      loadedAudioUrlRef.current = post.audioUrl;
+      if (webAudioRef.current) {
+        try {
+          webAudioRef.current.pause();
+        } catch {}
+        webAudioRef.current = null;
+      }
+      const prevSound = nativeSoundRef.current;
+      nativeSoundRef.current = null;
+      if (prevSound) {
+        void unloadSoundSafely(prevSound);
+      }
+    }
+  }, [post.audioUrl]);
 
   useEffect(() => {
     let isCancelled = false;
+    const myToken = ++audioLoadTokenRef.current;
+    const shouldPlayAudio = Boolean(post.audioUrl && effectiveActive && isPlaying && !isMuted);
 
-    const startAudio = async () => {
-      if (!post.audioUrl) return;
+    const syncAudio = async () => {
+      if (!post.audioUrl || !shouldPlayAudio) {
+        if (webAudioRef.current) {
+          try {
+            webAudioRef.current.pause();
+          } catch {}
+        }
+        if (nativeSoundRef.current) {
+          nativeSoundRef.current.pauseAsync().catch(() => {});
+        }
+        return;
+      }
 
       if (Platform.OS === "web" && typeof window !== "undefined") {
         if (!webAudioRef.current) {
@@ -154,70 +201,71 @@ export default function VideoPost({
           audio.loop = true;
           webAudioRef.current = audio;
         }
-        if (isActive && isPlaying && !isMuted) {
-          webAudioRef.current.play().catch(() => {});
-        } else {
-          webAudioRef.current.pause();
-        }
-      } else {
-        try {
-          // Configure native audio session for video & music playback
-          await Audio.setAudioModeAsync({
-            allowsRecordingIOS: false,
-            playsInSilentModeIOS: true,
-            staysActiveInBackground: false,
-            shouldDuckAndroid: true,
-            playThroughEarpieceAndroid: false,
-          }).catch(() => {});
+        webAudioRef.current.play().catch(() => {});
+        return;
+      }
 
-          if (!nativeSoundRef.current) {
-            const { sound } = await Audio.Sound.createAsync(
-              { uri: post.audioUrl },
-              { shouldPlay: isActive && isPlaying && !isMuted, isLooping: true, volume: 1.0 }
-            );
-            if (isCancelled) {
-              sound.unloadAsync().catch(() => {});
-              return;
-            }
-            nativeSoundRef.current = sound;
-          } else {
-            if (isActive && isPlaying && !isMuted) {
-              nativeSoundRef.current.playAsync().catch(() => {});
-            } else {
-              nativeSoundRef.current.pauseAsync().catch(() => {});
-            }
-          }
-        } catch (err) {
-          console.warn("Native audio play error:", err);
+      try {
+        await ensureForegroundAudioMode();
+        if (isCancelled || audioLoadTokenRef.current !== myToken || !isAppForeground()) {
+          return;
         }
+
+        if (!nativeSoundRef.current) {
+          const { sound } = await Audio.Sound.createAsync(
+            { uri: post.audioUrl },
+            { shouldPlay: false, isLooping: true, volume: 1.0 }
+          );
+          if (isCancelled || audioLoadTokenRef.current !== myToken || !isAppForeground()) {
+            await unloadSoundSafely(sound);
+            return;
+          }
+          registerFeedSound(sound);
+          nativeSoundRef.current = sound;
+          loadedAudioUrlRef.current = post.audioUrl;
+        }
+
+        if (!isCancelled && audioLoadTokenRef.current === myToken && isAppForeground()) {
+          await nativeSoundRef.current.setIsMutedAsync(false).catch(() => {});
+          await nativeSoundRef.current.playAsync().catch(() => {});
+        }
+      } catch (err) {
+        console.warn("Native audio play error:", err);
       }
     };
 
-    startAudio();
+    void syncAudio();
 
     return () => {
       isCancelled = true;
+      audioLoadTokenRef.current += 1;
       if (webAudioRef.current) {
-        webAudioRef.current.pause();
+        try {
+          webAudioRef.current.pause();
+        } catch {}
       }
       if (nativeSoundRef.current) {
         nativeSoundRef.current.pauseAsync().catch(() => {});
       }
     };
-  }, [isActive, isPlaying, isMuted, post.audioUrl]);
+  }, [effectiveActive, isPlaying, isMuted, post.audioUrl]);
 
   useEffect(() => {
     return () => {
+      audioLoadTokenRef.current += 1;
       if (muteToastTimer.current) {
         clearTimeout(muteToastTimer.current);
       }
       if (webAudioRef.current) {
-        webAudioRef.current.pause();
+        try {
+          webAudioRef.current.pause();
+        } catch {}
         webAudioRef.current = null;
       }
-      if (nativeSoundRef.current) {
-        nativeSoundRef.current.unloadAsync().catch(() => {});
-        nativeSoundRef.current = null;
+      const soundToUnload = nativeSoundRef.current;
+      nativeSoundRef.current = null;
+      if (soundToUnload) {
+        void unloadSoundSafely(soundToUnload);
       }
     };
   }, []);
@@ -354,7 +402,7 @@ export default function VideoPost({
   };
 
   const handleTogglePlay = () => {
-    if (!isActive) return;
+    if (!effectiveActive) return;
 
     const nextState = !isPlaying;
     setIsPlaying(nextState);
@@ -405,7 +453,7 @@ export default function VideoPost({
       try {
         webAudioRef.current.muted = nextMuted;
         webAudioRef.current.volume = nextMuted ? 0 : 1;
-        if (!nextMuted && isPlaying && isActive) {
+        if (!nextMuted && isPlaying && effectiveActive) {
           webAudioRef.current.play().catch(() => {});
         }
       } catch (err) {}
@@ -413,7 +461,7 @@ export default function VideoPost({
     if (nativeSoundRef.current) {
       try {
         nativeSoundRef.current.setIsMutedAsync(nextMuted).catch(() => {});
-        if (!nextMuted && isPlaying && isActive) {
+        if (!nextMuted && isPlaying && effectiveActive) {
           nativeSoundRef.current.playAsync().catch(() => {});
         }
       } catch (err) {}

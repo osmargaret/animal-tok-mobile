@@ -621,6 +621,49 @@ export default function ExploreScreen() {
       api.recordAdView(String(ad.id), user?.id);
     }
 
+    if (ad.ctaAction === "visit_link" && ad.ctaUrl) {
+      try {
+        const url = String(ad.ctaUrl).trim();
+        if (await Linking.canOpenURL(url)) {
+          await Linking.openURL(url);
+          return;
+        }
+      } catch {}
+    }
+
+    if (ad.ctaAction === "message") {
+      if (!user) {
+        setGuestAuthTitle("Message Advertiser 💬");
+        setGuestAuthSubtitle("Sign in free to message creators & businesses directly!");
+        setGuestAuthVisible(true);
+        return;
+      }
+      const recipientId = String(ad.ownerId || ad.targetId || ad.id);
+      router.push({
+        pathname: "/(tabs)/message/[id]",
+        params: {
+          id: `dm_${recipientId}`,
+          recipientId,
+          name: ad.advertiserName || ad.title || "Creator",
+          avatar: ad.advertiserAvatar || "🐾",
+        },
+      });
+      return;
+    }
+
+    if (ad.ctaAction === "follow" && ad.targetId) {
+      if (user) {
+        api.toggleFollow(String(ad.targetId), user.id).catch(() => {});
+      }
+      router.push(`/animal/${ad.targetId}` as const);
+      return;
+    }
+
+    if (ad.targetType === "profile" && ad.targetId) {
+      router.push(`/animal/${ad.targetId}` as const);
+      return;
+    }
+
     if (ad.targetType === "product" && ad.targetId) {
       const found = liveProducts.find((p) => String(p.id) === String(ad.targetId));
       handleOpenProductDetail(
@@ -695,7 +738,7 @@ export default function ExploreScreen() {
       if (activeTab === "marketplace") {
         return marketSubTab === "products" ? ad.targetType === "product" : ad.targetType === "service";
       }
-      return ad.targetType === "post" || ad.targetType === "external";
+      return ad.targetType === "post" || ad.targetType === "profile" || ad.targetType === "external";
     });
     return filtered;
   }, [exploreAds, activeTab, marketSubTab]);

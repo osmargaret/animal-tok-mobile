@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   View,
   Text,
@@ -12,34 +12,52 @@ import {
   Alert,
   Linking,
   AppState,
+  Platform,
   SafeAreaView,
 } from "react-native";
 import * as ExpoLinking from "expo-linking";
+import { useVideoPlayer, VideoView } from "expo-video";
 import {
   X,
   TrendingUp,
-  CreditCard,
   CheckCircle2,
-  MousePointerClick,
-  Eye,
+  Heart,
   Play,
-  Globe,
+  UserPlus,
+  Calendar,
+  Stethoscope,
+  ShoppingBag,
+  MessageCircle,
+  ExternalLink,
+  MapPin,
+  Users,
   Plus,
   Sparkles,
-  ShieldCheck,
   RefreshCw,
+  Coins,
+  ShieldCheck,
+  Search,
 } from "lucide-react-native";
 import { api } from "@/services/api";
 import {
+  AD_ACTION_META,
   AD_PRICING_CONFIG,
-  AdBillingModel,
+  AdActionType,
   AdPlacement,
+  ESTIMATED_REACH_PRESETS,
+  NIGERIA_STATE_CITIES,
+  PET_HANDLER_OPTIONS,
   PromoteTargetItem,
-  SavedCardSummary,
+  calculateRequiredTokens,
   currencyForCountry,
   detectDefaultCountryCode,
+  encodeLocationPreference,
   formatAdMoney,
+  formatLocationSummary,
+  getAdActionsForTarget,
+  parseLocationPreference,
 } from "@/utils/adBilling";
+import { isAppForeground, subscribeAppForeground } from "@/utils/audioSession";
 
 interface PromoteModalProps {
   visible: boolean;
@@ -49,49 +67,82 @@ interface PromoteModalProps {
   onLaunched?: (campaign: any) => void;
 }
 
-function mergeAdPricingMap(remote: any): typeof AD_PRICING_CONFIG {
-  if (!remote || typeof remote !== "object") return AD_PRICING_CONFIG;
-  const next: any = {
-    NGN: { ...AD_PRICING_CONFIG.NGN, models: { ...AD_PRICING_CONFIG.NGN.models } },
-    USD: { ...AD_PRICING_CONFIG.USD, models: { ...AD_PRICING_CONFIG.USD.models } },
-  };
+function ModalAdVideoPreview({ uri, visible }: { uri: string; visible: boolean }) {
+  const [appActive, setAppActive] = useState(isAppForeground());
+  const player = useVideoPlayer(visible && uri ? { uri } : null, (p) => {
+    p.loop = true;
+    p.muted = true;
+    if (visible) p.play();
+  });
 
-  for (const curr of ["NGN", "USD"] as const) {
-    const src = remote?.all?.[curr] || (remote?.currency === curr ? remote : null);
-    if (!src || typeof src !== "object") continue;
-    const def = AD_PRICING_CONFIG[curr];
-    const budgets = Array.isArray(src.budgets)
-      ? src.budgets.map(Number).filter((n: number) => Number.isFinite(n) && n > 0)
-      : [];
-    const mergedModels: any = { ...def.models };
+  useEffect(() => {
+    return subscribeAppForeground(setAppActive);
+  }, []);
 
-    for (const modelKey of ["click", "view", "impression"] as const) {
-      const mSrc = src.models?.[modelKey];
-      const mDef = def.models[modelKey];
-      if (!mSrc || typeof mSrc !== "object") continue;
-      const rates = Array.isArray(mSrc.rates)
-        ? mSrc.rates.map(Number).filter((n: number) => Number.isFinite(n) && n > 0)
-        : [];
-      mergedModels[modelKey] = {
-        ...mDef,
-        ...mSrc,
-        rates: rates.length > 0 ? rates : mDef.rates,
-        defaultRate: Number(mSrc.defaultRate) > 0 ? Number(mSrc.defaultRate) : mDef.defaultRate,
-        shortUnit: mSrc.shortUnit || mDef.shortUnit,
-      };
-    }
+  useEffect(() => {
+    if (!player) return;
+    try {
+      player.muted = true;
+      if (visible && appActive) {
+        player.play();
+      } else {
+        player.pause();
+      }
+    } catch {}
+  }, [player, visible, appActive]);
 
-    next[curr] = {
-      ...def,
-      verifyAmount: Number(src.verifyAmount) > 0 ? Number(src.verifyAmount) : def.verifyAmount,
-      threshold: Number(src.threshold) > 0 ? Number(src.threshold) : def.threshold,
-      budgets: budgets.length > 0 ? budgets : def.budgets,
-      models: mergedModels,
-    };
+  if (Platform.OS === "web") {
+    return (
+      <video
+        src={uri}
+        autoPlay
+        loop
+        muted
+        playsInline
+        style={{
+          width: "100%",
+          height: "100%",
+          objectFit: "cover",
+          borderRadius: 10,
+          backgroundColor: "#0d1117",
+        }}
+      />
+    );
   }
 
-  return next;
+  return (
+    <VideoView
+      player={player}
+      style={StyleSheet.absoluteFillObject}
+      contentFit="cover"
+      nativeControls={false}
+    />
+  );
 }
+
+function renderActionIcon(action: AdActionType, active: boolean) {
+  const color = active ? "#2dd4bf" : "#94a3b8";
+  switch (action) {
+    case "like":
+      return <Heart size={16} color={color} />;
+    case "watch":
+      return <Play size={16} color={color} />;
+    case "follow":
+      return <UserPlus size={16} color={color} />;
+    case "attend":
+      return <Calendar size={16} color={color} />;
+    case "book":
+      return <Stethoscope size={16} color={color} />;
+    case "order":
+      return <ShoppingBag size={16} color={color} />;
+    case "visit_link":
+      return <ExternalLink size={16} color={color} />;
+    default:
+      return <MessageCircle size={16} color={color} />;
+  }
+}
+
+const STATE_NAMES = Object.keys(NIGERIA_STATE_CITIES);
 
 export default function PromoteModal({
   visible,
@@ -102,196 +153,366 @@ export default function PromoteModal({
 }: PromoteModalProps) {
   if (!item) return null;
 
-  const isVideoPost = item.targetType === "post" && (item.adType === "video" || Boolean(item.videoUrl));
+  const isVideoPost =
+    item.adType === "video" ||
+    Boolean(
+      item.videoUrl &&
+        item.videoUrl.trim().length > 0 &&
+        !/\.(jpg|jpeg|png|webp|gif)(\?.*)?$/i.test(item.videoUrl)
+    );
 
-  const [pricingMap, setPricingMap] = useState(AD_PRICING_CONFIG);
-  const [countryCode, setCountryCode] = useState<"NG" | "US">(detectDefaultCountryCode());
+  const availableActions = getAdActionsForTarget(item.targetType, isVideoPost);
+
+  // Automatically detected country currency (never manually selectable)
+  const [countryCode, setCountryCode] = useState<string>(detectDefaultCountryCode());
   const currency = currencyForCountry(countryCode);
-  const pricing = pricingMap[currency];
+  const [tokenConfig, setTokenConfig] = useState(() => ({
+    tokenPrice: AD_PRICING_CONFIG[currency].tokenPrice,
+    tokensPer100Reach: AD_PRICING_CONFIG[currency].tokensPer100Reach,
+    tokenPacks: AD_PRICING_CONFIG[currency].tokenPacks,
+  }));
 
-  const [billingModel, setBillingModel] = useState<AdBillingModel>(isVideoPost ? "view" : "click");
-  const [unitRate, setUnitRate] = useState<number>(pricing.models[isVideoPost ? "view" : "click"].defaultRate);
-  const [budgetCap, setBudgetCap] = useState<number>(pricing.budgets[1] ?? pricing.budgets[0]);
-  const [placements, setPlacements] = useState<AdPlacement[]>(["feed", "explore"]);
-  const hasUserEditedRef = useRef(false);
+  // Step 1: Objective / Ad Action
+  const [ctaAction, setCtaAction] = useState<AdActionType>(
+    item.initialAction || availableActions[0]
+  );
+  const [visitUrl, setVisitUrl] = useState(item.initialUrl || "");
 
-  // Saved Card State
-  const [cards, setCards] = useState<SavedCardSummary[]>([]);
-  const [selectedCardId, setSelectedCardId] = useState<string>("");
-  const [loadingCards, setLoadingCards] = useState(false);
-  const [showAddCardForm, setShowAddCardForm] = useState(false);
-  const [cardEmail, setCardEmail] = useState(user?.email || "");
-  const [pendingCardRef, setPendingCardRef] = useState("");
-  const [cardBusy, setCardBusy] = useState(false);
+  // Step 2: Audience - Location & City (All States or 1 State at a time + Cities in that State)
+  const [locationScope, setLocationScope] = useState<"country" | "state">("country");
+  const [selectedState, setSelectedState] = useState<string>("Lagos");
+  const [stateSearch, setStateSearch] = useState("");
+  const [selectedCities, setSelectedCities] = useState<string[]>([]);
+  const [customCityInput, setCustomCityInput] = useState("");
+  const [customStateInput, setCustomStateInput] = useState("");
+
+  // Step 3: Audience - Pet Profiles
+  const [petPreferences, setPetPreferences] = useState<string[]>(["all"]);
+
+  // Step 4: Add Budget - Estimated Number of Reach
+  const [targetReach, setTargetReach] = useState<number>(1000);
+  const [customReachInput, setCustomReachInput] = useState("");
+  const defaultPlacements: AdPlacement[] = ["feed", "explore"];
+
+  // Step 5: Token Wallet & Paystack Top-up
+  const [tokenBalance, setTokenBalance] = useState<number>(Number(user?.tokenBalance || 0));
+  const [loadingWallet, setLoadingWallet] = useState(false);
+  const [showAddTokenBox, setShowAddTokenBox] = useState(false);
+  const [selectedTopUpTokens, setSelectedTopUpTokens] = useState<number>(100);
+  const [topUpEmail, setTopUpEmail] = useState(user?.email || "");
+  const [pendingTokenRef, setPendingTokenRef] = useState("");
+  const [tokenBusy, setTokenBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const pendingRefForAppState = useRef("");
+  const scrollRef = useRef<ScrollView | null>(null);
 
-  const fetchCards = async () => {
-    if (!user?.id) return;
-    setLoadingCards(true);
+  const effectiveReach = (() => {
+    const customNum = Number(customReachInput.replace(/[^0-9]/g, ""));
+    if (customReachInput.trim().length > 0 && Number.isFinite(customNum) && customNum > 0) {
+      return Math.min(1_000_000, Math.max(100, Math.round(customNum)));
+    }
+    return targetReach;
+  })();
+
+  const activeStateName =
+    countryCode === "NG" || STATE_NAMES.includes(selectedState)
+      ? selectedState
+      : customStateInput.trim() || selectedState;
+
+  const encodedLocation = encodeLocationPreference(
+    locationScope,
+    activeStateName,
+    selectedCities
+  );
+
+  const requiredTokens = calculateRequiredTokens({
+    targetReach: effectiveReach,
+    locationScope,
+    petPreferences,
+    tokensPer100Reach: tokenConfig.tokensPer100Reach,
+  });
+
+  const missingTokens = Math.max(0, requiredTokens - tokenBalance);
+  const hasEnoughTokens = tokenBalance >= requiredTokens;
+
+  const filteredStates = useMemo(() => {
+    const q = stateSearch.trim().toLowerCase();
+    if (!q) return STATE_NAMES;
+    return STATE_NAMES.filter((s) => s.toLowerCase().includes(q));
+  }, [stateSearch]);
+
+  const hydrateWalletAndPricing = async () => {
+    const deviceCountry = detectDefaultCountryCode();
+    setLoadingWallet(true);
     try {
-      const list = await api.getSavedCards(user.id);
-      setCards(list);
-      if (list.length > 0) {
-        const def = list.find((c: SavedCardSummary) => c.isDefault) || list[0];
-        setSelectedCardId(def.id);
-        setShowAddCardForm(false);
-      } else {
-        setSelectedCardId("");
-        setShowAddCardForm(true);
+      const [pricingRes, walletRes] = await Promise.all([
+        api.getAdPricing(deviceCountry),
+        user?.id ? api.getTokenWallet(deviceCountry) : Promise.resolve(null),
+      ]);
+
+      const resolvedCountry = String(
+        walletRes?.countryCode || pricingRes?.countryCode || deviceCountry
+      ).toUpperCase();
+      setCountryCode(resolvedCountry);
+      const curr = currencyForCountry(resolvedCountry);
+      const def = AD_PRICING_CONFIG[curr];
+      const src = pricingRes?.all?.[curr] || pricingRes || def;
+
+      setTokenConfig({
+        tokenPrice:
+          Number(walletRes?.tokenPrice || src?.tokenPrice) > 0
+            ? Number(walletRes?.tokenPrice || src?.tokenPrice)
+            : def.tokenPrice,
+        tokensPer100Reach:
+          Number(walletRes?.tokensPer100Reach || src?.tokensPer100Reach) > 0
+            ? Number(walletRes?.tokensPer100Reach || src?.tokensPer100Reach)
+            : def.tokensPer100Reach,
+        tokenPacks:
+          Array.isArray(walletRes?.tokenPacks) && walletRes.tokenPacks.length > 0
+            ? walletRes.tokenPacks.map(Number)
+            : Array.isArray(src?.tokenPacks) && src.tokenPacks.length > 0
+            ? src.tokenPacks.map(Number)
+            : def.tokenPacks,
+      });
+
+      if (typeof walletRes?.tokenBalance === "number") {
+        setTokenBalance(walletRes.tokenBalance);
+      } else if (typeof pricingRes?.tokenBalance === "number") {
+        setTokenBalance(pricingRes.tokenBalance);
       }
+    } catch {
+      // Keep local auto-detected country currency & defaults
     } finally {
-      setLoadingCards(false);
+      setLoadingWallet(false);
     }
   };
 
   useEffect(() => {
-    let cancelled = false;
-    if (visible && item) {
-      hasUserEditedRef.current = false;
-      const defaultModel: AdBillingModel = isVideoPost ? "view" : "click";
-      setBillingModel(defaultModel);
-      const curr = currencyForCountry(countryCode);
-      const currentCfg = pricingMap[curr];
-      setUnitRate(currentCfg.models[defaultModel].defaultRate);
-      setBudgetCap(currentCfg.budgets[1] ?? currentCfg.budgets[0]);
-      setPlacements(["feed", "explore"]);
-      setCardEmail(user?.email || "");
-      setPendingCardRef("");
+    if (!visible || !item) return;
+    const actions = getAdActionsForTarget(item.targetType, isVideoPost);
+    setCtaAction(
+      item.initialAction && actions.includes(item.initialAction)
+        ? item.initialAction
+        : actions[0]
+    );
+    setVisitUrl(item.initialUrl || "");
+
+    const presetReach = item.initialReach && item.initialReach >= 100 ? item.initialReach : 1000;
+    if (ESTIMATED_REACH_PRESETS.includes(presetReach)) {
+      setTargetReach(presetReach);
+      setCustomReachInput("");
+    } else {
+      setTargetReach(1000);
+      setCustomReachInput(String(presetReach));
+    }
+
+    if (item.isDuplicate) {
+      const parsed = parseLocationPreference(item.initialLocationPreference);
+      const nextDefaultState = parsed.stateName === "Lagos" ? "Edo" : "Abuja (FCT)";
+      setLocationScope("state");
+      setSelectedState(nextDefaultState);
+      setSelectedCities([]);
+    } else if (item.initialLocationPreference) {
+      const parsed = parseLocationPreference(item.initialLocationPreference);
+      setLocationScope(parsed.scope);
+      setSelectedState(parsed.stateName || "Lagos");
+      setSelectedCities(parsed.cities || []);
+    } else {
+      setLocationScope("country");
+      setSelectedState("Lagos");
+      setSelectedCities([]);
+    }
+
+    setStateSearch("");
+    setCustomCityInput("");
+    setCustomStateInput("");
+    setPetPreferences(
+      Array.isArray(item.initialPets) && item.initialPets.length > 0
+        ? item.initialPets
+        : ["all"]
+    );
+    setTopUpEmail(user?.email || "");
+    setPendingTokenRef("");
+    pendingRefForAppState.current = "";
+    setShowAddTokenBox(false);
+    void hydrateWalletAndPricing();
+  }, [visible, item?.targetId, item?.targetType, item?.isDuplicate]);
+
+  useEffect(() => {
+    if (missingTokens > 0) {
+      setSelectedTopUpTokens(Math.max(10, missingTokens));
+    } else if (
+      tokenConfig.tokenPacks.length > 0 &&
+      !tokenConfig.tokenPacks.includes(selectedTopUpTokens)
+    ) {
+      setSelectedTopUpTokens(tokenConfig.tokenPacks[0]);
+    }
+  }, [missingTokens, tokenConfig.tokenPacks]);
+
+  const verifyTokenPayment = async (ref: string, silent = false) => {
+    const cleanRef = String(ref || "").trim();
+    if (!cleanRef) return;
+    setTokenBusy(true);
+    try {
+      const res = await api.verifyTokenPurchase(cleanRef);
+      if (typeof res?.tokenBalance === "number") {
+        setTokenBalance(res.tokenBalance);
+      }
+      setPendingTokenRef("");
       pendingRefForAppState.current = "";
-      fetchCards();
-
-      api.getAdPricing(countryCode).then((remote) => {
-        if (cancelled || !remote) return;
-        const updatedMap = mergeAdPricingMap(remote);
-        setPricingMap(updatedMap);
-        if (!hasUserEditedRef.current) {
-          const updatedCfg = updatedMap[curr];
-          setUnitRate(updatedCfg.models[defaultModel].defaultRate);
-          setBudgetCap(updatedCfg.budgets[1] ?? updatedCfg.budgets[0]);
-        }
-      });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [visible, item?.targetId]);
-
-  // Reset selected rate & budget cleanly whenever country/currency switches
-  const handleSwitchCountry = (nextCountry: "NG" | "US") => {
-    hasUserEditedRef.current = true;
-    setCountryCode(nextCountry);
-    const nextCurr = currencyForCountry(nextCountry);
-    const cfg = pricingMap[nextCurr];
-    setUnitRate(cfg.models[billingModel].defaultRate);
-    setBudgetCap(cfg.budgets[1] ?? cfg.budgets[0]);
-  };
-
-  const handleSelectModel = (model: AdBillingModel) => {
-    hasUserEditedRef.current = true;
-    setBillingModel(model);
-    setUnitRate(pricing.models[model].defaultRate);
-  };
-
-  const togglePlacement = (p: AdPlacement) => {
-    setPlacements((prev) => {
-      if (prev.includes(p)) {
-        return prev.length === 1 ? prev : prev.filter((x) => x !== p);
-      }
-      return [...prev, p];
-    });
-  };
-
-  // Auto-verify card when user returns via deep-link callback or AppState foregrounding
-  useEffect(() => {
-    const appStateSub = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active" && pendingRefForAppState.current && user?.id) {
-        verifyCardReference(pendingRefForAppState.current, true);
-      }
-    });
-    const urlSub = ExpoLinking.addEventListener("url", (event) => {
-      if (!user?.id) return;
-      const parsed = ExpoLinking.parse(event.url);
-      const refParam = parsed?.queryParams?.reference || parsed?.queryParams?.trxref;
-      const targetRef = typeof refParam === "string" && refParam ? refParam : pendingRefForAppState.current;
-      if (targetRef) {
-        verifyCardReference(targetRef, false);
-      }
-    });
-    return () => {
-      appStateSub.remove();
-      urlSub.remove();
-    };
-  }, [user?.id, countryCode]);
-
-  const handleStartAddCard = async () => {
-    if (!user?.id) {
-      Alert.alert("Sign In Required", "Please sign in to add a card and promote.");
-      return;
-    }
-    const cleanEmail = cardEmail.trim() || user?.email;
-    if (!cleanEmail || !cleanEmail.includes("@")) {
-      Alert.alert("Valid Email Required", "Enter a valid billing email for your card receipt.");
-      return;
-    }
-
-    setCardBusy(true);
-    try {
-      const init = await api.initSaveCard({
-        userId: user.id,
-        email: cleanEmail,
-        countryCode,
-        callbackUrl: ExpoLinking.createURL("promote-callback"),
-      });
-      setPendingCardRef(init.reference);
-      pendingRefForAppState.current = init.reference;
-      await Linking.openURL(init.authorizationUrl);
-    } catch (e: any) {
-      Alert.alert("Card Setup Error", e.message || "Could not open Paystack card form.");
-    } finally {
-      setCardBusy(false);
-    }
-  };
-
-  const verifyCardReference = async (refToCheck = pendingCardRef, silent = false) => {
-    if (!refToCheck || !user?.id) return;
-    setCardBusy(true);
-    try {
-      const res = await api.verifySavedCard(refToCheck, user.id, countryCode);
-      if (res?.card) {
-        pendingRefForAppState.current = "";
-        setPendingCardRef("");
-        setShowAddCardForm(false);
-        await fetchCards();
-        setSelectedCardId(res.card.id);
+      setShowAddTokenBox(false);
+      if (!silent) {
         Alert.alert(
-          "Card Saved! 💳",
-          `${String(res.card.cardType || "Card").toUpperCase()} •••• ${res.card.last4} is linked and ready for auto-charge.`
+          "Tokens Added! 🎉",
+          `+${Number(res?.addedTokens || 0).toLocaleString()} Boost Tokens credited.\nBalance: ${Number(res?.tokenBalance || 0).toLocaleString()} Tokens.`
         );
       }
     } catch (e: any) {
       if (!silent) {
         Alert.alert(
           "Verification Pending",
-          e.message || "Complete card entry in Paystack first, then tap Verify Card."
+          e.message || "Complete payment on Paystack first, then tap Verify Tokens."
         );
       }
     } finally {
-      setCardBusy(false);
+      setTokenBusy(false);
     }
+  };
+
+  useEffect(() => {
+    if (!visible) return;
+    const appSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active" && pendingRefForAppState.current) {
+        verifyTokenPayment(pendingRefForAppState.current, true);
+      }
+    });
+    const urlSub = ExpoLinking.addEventListener("url", ({ url }) => {
+      if (!url) return;
+      const parsed = ExpoLinking.parse(url);
+      const refFromUrl = String(
+        parsed?.queryParams?.reference || parsed?.queryParams?.trxref || ""
+      ).trim();
+      const targetRef = refFromUrl || pendingRefForAppState.current;
+      if (targetRef) {
+        verifyTokenPayment(targetRef, false);
+      }
+    });
+    return () => {
+      appSub.remove();
+      urlSub.remove();
+    };
+  }, [visible]);
+
+  const handleSelectState = (stateName: string) => {
+    setSelectedState(stateName);
+    setSelectedCities([]);
+    setCustomCityInput("");
+  };
+
+  const handleToggleCity = (cityName: string) => {
+    setSelectedCities((prev) =>
+      prev.includes(cityName) ? prev.filter((c) => c !== cityName) : [...prev, cityName]
+    );
+  };
+
+  const handleAddCustomCity = () => {
+    const clean = customCityInput.trim();
+    if (!clean) return;
+    if (!selectedCities.includes(clean)) {
+      setSelectedCities((prev) => [...prev, clean]);
+    }
+    setCustomCityInput("");
+  };
+
+  const handleTogglePetPreference = (prefId: string) => {
+    if (prefId === "all") {
+      setPetPreferences(["all"]);
+      return;
+    }
+    setPetPreferences((prev) => {
+      const withoutAll = prev.filter((p) => p !== "all");
+      const exists = withoutAll.includes(prefId);
+      const next = exists ? withoutAll.filter((p) => p !== prefId) : [...withoutAll, prefId];
+      return next.length === 0 ? ["all"] : next;
+    });
+  };
+
+  const handleStartAddTokens = async (tokensToBuy?: number) => {
+    const qty = Math.max(10, Math.round(tokensToBuy ?? selectedTopUpTokens));
+    if (!user?.id) {
+      Alert.alert("Sign In Required", "Please sign in to add Boost Tokens.");
+      return;
+    }
+    const resolvedEmail = String(topUpEmail || user?.email || "").trim();
+    if (!resolvedEmail || !resolvedEmail.includes("@")) {
+      setShowAddTokenBox(true);
+      Alert.alert("Email Required", "Enter your email address for payment receipts.");
+      return;
+    }
+
+    setTokenBusy(true);
+    try {
+      const callbackUrl = ExpoLinking.createURL("token-return", {
+        queryParams: { targetId: item.targetId },
+      });
+      const initRes = await api.initializeTokenPurchase({
+        tokens: qty,
+        email: resolvedEmail,
+        countryCode,
+        callback_url: callbackUrl,
+      });
+
+      const ref = String(initRes.reference || "");
+      setPendingTokenRef(ref);
+      pendingRefForAppState.current = ref;
+      await Linking.openURL(initRes.authorization_url);
+    } catch (e: any) {
+      Alert.alert("Paystack Error", e.message || "Could not open Paystack checkout.");
+    } finally {
+      setTokenBusy(false);
+    }
+  };
+
+  const handleToggleAddTokenPanel = () => {
+    setShowAddTokenBox((prev) => {
+      const next = !prev;
+      if (next) {
+        if (missingTokens > 0) {
+          setSelectedTopUpTokens(Math.max(10, missingTokens));
+        }
+        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+      }
+      return next;
+    });
+  };
+
+  const handleOpenAddTokenPanel = () => {
+    setShowAddTokenBox(true);
+    if (missingTokens > 0) {
+      setSelectedTopUpTokens(Math.max(10, missingTokens));
+    }
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
   };
 
   const handleLaunch = async () => {
     if (!user?.id) {
-      Alert.alert("Sign In Required", "Please sign in to promote your item.");
+      Alert.alert("Sign In Required", "Please sign in to boost your content.");
       return;
     }
-    if (!selectedCardId && cards.length === 0) {
-      setShowAddCardForm(true);
+    if (ctaAction === "visit_link" && !visitUrl.trim()) {
+      Alert.alert("Website URL Required", "Please enter the destination URL for Visit Link.");
+      return;
+    }
+    if (locationScope === "state" && !activeStateName.trim()) {
+      Alert.alert("Select a State", "Please choose a state to run this ad in.");
+      return;
+    }
+    if (!hasEnoughTokens) {
+      handleOpenAddTokenPanel();
       Alert.alert(
-        "Add Payment Card First",
-        "Please link a card via Paystack so your boost can auto-charge per click/view threshold."
+        "More Tokens Required",
+        `This boost requires ${requiredTokens.toLocaleString()} tokens, and you currently have ${tokenBalance.toLocaleString()}. Tap Add Token below.`
       );
       return;
     }
@@ -302,12 +523,15 @@ export default function PromoteModal({
         userId: user.id,
         targetType: item.targetType,
         targetId: item.targetId,
-        billingModel,
-        unitRate,
-        budgetCap,
+        ctaAction,
+        ctaUrl: ctaAction === "visit_link" ? visitUrl.trim() : undefined,
+        ctaText: AD_ACTION_META[ctaAction].ctaLabel,
+        targetReach: effectiveReach,
+        locationScope,
+        locationPreference: encodedLocation,
+        petHandlerPreference: petPreferences,
         countryCode,
-        placements,
-        paymentMethodId: selectedCardId || cards[0]?.id,
+        placements: item.initialPlacements && item.initialPlacements.length > 0 ? item.initialPlacements : defaultPlacements,
         title: item.title,
         mediaUrl: item.videoUrl || item.image,
         caption: item.caption,
@@ -318,15 +542,21 @@ export default function PromoteModal({
         advertiserAvatar: item.advertiserAvatar || user?.avatar,
       });
 
+      if (typeof res?.tokenBalance === "number") {
+        setTokenBalance(res.tokenBalance);
+      }
       if (onLaunched) onLaunched(res.ad);
       Alert.alert(
-        "Promotion Launched! 🚀",
-        `"${item.title}" is now boosted across ${placements.map((p) => (p === "feed" ? "Home Feed" : "Explore Top")).join(" & ")}.\n\nAuto-charge triggers at ${formatAdMoney(pricing.threshold, currency)} (capped at ${formatAdMoney(budgetCap, currency)}).`
+        "Boost Launched! 🚀",
+        `"${item.title}" is now boosted in ${formatLocationSummary(encodedLocation, countryCode)} for ~${effectiveReach.toLocaleString()} reach (${requiredTokens.toLocaleString()} tokens used).`
       );
       onClose();
     } catch (e: any) {
-      if (e?.requiresCard) {
-        setShowAddCardForm(true);
+      if (e?.requiresTokens) {
+        if (typeof e?.tokenBalance === "number") {
+          setTokenBalance(e.tokenBalance);
+        }
+        handleOpenAddTokenPanel();
       }
       Alert.alert("Could Not Launch Boost", e.message || "Please try again.");
     } finally {
@@ -334,9 +564,16 @@ export default function PromoteModal({
     }
   };
 
-  const selectedCard = cards.find((c) => c.id === selectedCardId) || cards[0];
-  const estimatedResults = unitRate > 0 ? Math.floor(budgetCap / unitRate) : 0;
-  const activeModelCfg = pricing.models[billingModel];
+  const quickPackChoices = Array.from(
+    new Set([
+      ...(missingTokens > 0 ? [Math.max(10, missingTokens)] : []),
+      ...tokenConfig.tokenPacks,
+    ])
+  ).sort((a, b) => a - b);
+
+  const selectedTopUpCost = Number((selectedTopUpTokens * tokenConfig.tokenPrice).toFixed(2));
+  const citiesForSelectedState = NIGERIA_STATE_CITIES[activeStateName] || [];
+  const allCitiesForState = Array.from(new Set([...citiesForSelectedState, ...selectedCities]));
 
   return (
     <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={onClose}>
@@ -345,25 +582,53 @@ export default function PromoteModal({
         <View style={styles.header}>
           <View style={styles.headerTitleRow}>
             <TrendingUp size={18} color="#2dd4bf" />
-            <Text style={styles.headerTitle}>Boost & Promote</Text>
+            <Text style={styles.headerTitle}>
+              {item.isDuplicate ? "Duplicate Boost to State" : "Boost & Promote"}
+            </Text>
           </View>
           <TouchableOpacity onPress={onClose} style={styles.closeBtn} activeOpacity={0.8}>
             <X size={18} color="#ffffff" />
           </TouchableOpacity>
         </View>
 
-        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-          {/* Promoted Item Preview */}
+        <ScrollView
+          ref={scrollRef}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          {item.isDuplicate && (
+            <View style={styles.duplicateBanner}>
+              <Sparkles size={14} color="#2dd4bf" />
+              <Text style={styles.duplicateBannerText}>
+                Duplicating ad setup — choose another state & cities below to launch a new campaign.
+              </Text>
+            </View>
+          )}
+
+          {/* 1. Video / Ad Preview */}
+          <Text style={styles.sectionLabel}>AD PREVIEW</Text>
           <View style={styles.previewCard}>
-            <Image
-              source={{
-                uri:
-                  item.image ||
-                  "https://images.unsplash.com/photo-1583337130417-3346a1be7dee?w=400&fit=crop",
-              }}
-              style={styles.previewThumb}
-              resizeMode="cover"
-            />
+            <View style={styles.previewMediaBox}>
+              {isVideoPost && item.videoUrl ? (
+                <ModalAdVideoPreview uri={item.videoUrl} visible={visible} />
+              ) : (
+                <Image
+                  source={{
+                    uri:
+                      item.image ||
+                      "https://images.unsplash.com/photo-1583337130417-3346a1be7dee?w=400&fit=crop",
+                  }}
+                  style={styles.previewThumb}
+                  resizeMode="cover"
+                />
+              )}
+              {isVideoPost && (
+                <View style={styles.videoTagOverlay}>
+                  <Play size={10} color="#ffffff" fill="#ffffff" />
+                </View>
+              )}
+            </View>
             <View style={{ flex: 1 }}>
               <View style={styles.typeChip}>
                 <Sparkles size={10} color="#2dd4bf" />
@@ -372,272 +637,465 @@ export default function PromoteModal({
               <Text style={styles.previewTitle} numberOfLines={2}>
                 {item.title}
               </Text>
+              {item.caption ? (
+                <Text style={styles.previewCaption} numberOfLines={2}>
+                  {item.caption}
+                </Text>
+              ) : null}
               {item.price ? <Text style={styles.previewPrice}>{item.price}</Text> : null}
             </View>
           </View>
 
-          {/* Country & Billing Currency */}
-          <Text style={styles.sectionLabel}>BILLING REGION & CURRENCY</Text>
-          <View style={styles.countryRow}>
+          {/* 2. Objective / Ad Action */}
+          <Text style={styles.sectionLabel}>OBJECTIVE & AD ACTION</Text>
+          <View style={styles.actionsColumn}>
+            {availableActions.map((actionKey) => {
+              const meta = AD_ACTION_META[actionKey];
+              const active = ctaAction === actionKey;
+              return (
+                <TouchableOpacity
+                  key={actionKey}
+                  style={[styles.actionCard, active && styles.actionCardActive]}
+                  onPress={() => setCtaAction(actionKey)}
+                  activeOpacity={0.85}
+                >
+                  <View style={styles.actionLeft}>
+                    <View style={[styles.actionIconBox, active && styles.actionIconBoxActive]}>
+                      {renderActionIcon(actionKey, active)}
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.actionTitle, active && { color: "#ffffff" }]}>
+                        {meta.label}
+                      </Text>
+                      <Text style={styles.actionSub}>{meta.subtitle}</Text>
+                    </View>
+                  </View>
+                  {active && <CheckCircle2 size={17} color="#2dd4bf" />}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          {ctaAction === "visit_link" && (
+            <View style={styles.urlBox}>
+              <Text style={styles.inputLabel}>Destination Link (URL)</Text>
+              <TextInput
+                style={styles.input}
+                value={visitUrl}
+                onChangeText={setVisitUrl}
+                placeholder="https://yourwebsite.com/offer"
+                placeholderTextColor="#64748b"
+                keyboardType="url"
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+            </View>
+          )}
+
+          {/* 3. Audience — Location & City */}
+          <Text style={[styles.sectionLabel, { marginTop: 18 }]}>AUDIENCE • LOCATION</Text>
+          <View style={styles.pillsRow}>
             <TouchableOpacity
-              style={[styles.countryBtn, countryCode === "NG" && styles.countryBtnActive]}
-              onPress={() => handleSwitchCountry("NG")}
-              activeOpacity={0.8}
+              style={[styles.locScopeBtn, locationScope === "country" && styles.locScopeBtnActive]}
+              onPress={() => setLocationScope("country")}
+              activeOpacity={0.85}
             >
-              <Text style={[styles.countryBtnText, countryCode === "NG" && styles.countryBtnTextActive]}>
-                🇳🇬 Nigeria (NGN ₦)
+              <MapPin size={13} color={locationScope === "country" ? "#ffffff" : "#94a3b8"} />
+              <Text style={[styles.locScopeText, locationScope === "country" && { color: "#ffffff" }]}>
+                {countryCode === "NG" ? "All States in Nigeria" : "All States"}
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.countryBtn, countryCode !== "NG" && styles.countryBtnActive]}
-              onPress={() => handleSwitchCountry("US")}
-              activeOpacity={0.8}
+              style={[styles.locScopeBtn, locationScope === "state" && styles.locScopeBtnActive]}
+              onPress={() => setLocationScope("state")}
+              activeOpacity={0.85}
             >
-              <Globe size={13} color={countryCode !== "NG" ? "#ffffff" : "#94a3b8"} />
-              <Text style={[styles.countryBtnText, countryCode !== "NG" && styles.countryBtnTextActive]}>
-                Other Country (USD $)
+              <MapPin size={13} color={locationScope === "state" ? "#ffffff" : "#94a3b8"} />
+              <Text style={[styles.locScopeText, locationScope === "state" && { color: "#ffffff" }]}>
+                {locationScope === "state" ? activeStateName : "Select State (e.g. Lagos)"}
               </Text>
             </TouchableOpacity>
           </View>
 
-          {/* Saved Payment Card / Add Card Details */}
-          <View style={styles.cardSectionHeader}>
-            <Text style={styles.sectionLabel}>PAYMENT CARD (AUTO-CHARGE THRESHOLD)</Text>
-            {cards.length > 0 && (
-              <TouchableOpacity onPress={() => setShowAddCardForm((v) => !v)}>
-                <Text style={styles.linkActionText}>
-                  {showAddCardForm ? "Cancel" : "+ Add Card"}
-                </Text>
+          {locationScope === "country" && (
+            <View style={styles.cityAllRow}>
+              <Text style={styles.inputLabel}>City</Text>
+              <View style={[styles.prefChip, styles.cityChipActive, { alignSelf: "flex-start" }]}>
+                <Text style={[styles.prefChipText, { color: "#ffffff" }]}>✓ All Cities</Text>
+              </View>
+            </View>
+          )}
+
+          {locationScope === "state" && (
+            <View style={styles.stateBox}>
+              <Text style={styles.stateHelpText}>
+                Pick 1 state at a time (e.g. Lagos or Abuja). To run in another state like Edo, duplicate this boost after launch.
+              </Text>
+
+              <View style={styles.searchWrap}>
+                <Search size={14} color="#64748b" />
+                <TextInput
+                  style={styles.searchInput}
+                  value={stateSearch}
+                  onChangeText={setStateSearch}
+                  placeholder="Search state (e.g. Lagos, Abuja, Edo)..."
+                  placeholderTextColor="#64748b"
+                />
+              </View>
+
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.stateScrollRow}
+              >
+                {filteredStates.map((st) => {
+                  const active = activeStateName === st;
+                  return (
+                    <TouchableOpacity
+                      key={st}
+                      style={[styles.stateChip, active && styles.stateChipActive]}
+                      onPress={() => handleSelectState(st)}
+                    >
+                      <Text style={[styles.stateChipText, active && { color: "#ffffff" }]}>
+                        {st}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+
+              {countryCode !== "NG" && (
+                <TextInput
+                  style={[styles.input, { marginTop: 8 }]}
+                  value={customStateInput}
+                  onChangeText={setCustomStateInput}
+                  placeholder="Or type your state / region name"
+                  placeholderTextColor="#64748b"
+                />
+              )}
+
+              {/* City Selection within the selected State */}
+              <Text style={[styles.inputLabel, { marginTop: 10 }]}>
+                City ({activeStateName})
+              </Text>
+              <View style={styles.pillsWrapRow}>
+                <TouchableOpacity
+                  style={[
+                    styles.prefChip,
+                    selectedCities.length === 0 && styles.cityChipActive,
+                  ]}
+                  onPress={() => setSelectedCities([])}
+                >
+                  <Text
+                    style={[
+                      styles.prefChipText,
+                      selectedCities.length === 0 && { color: "#ffffff" },
+                    ]}
+                  >
+                    {selectedCities.length === 0 ? "✓ " : ""}All Cities in {activeStateName}
+                  </Text>
+                </TouchableOpacity>
+
+                {allCitiesForState.map((city) => {
+                  const active = selectedCities.includes(city);
+                  return (
+                    <TouchableOpacity
+                      key={city}
+                      style={[styles.prefChip, active && styles.cityChipActive]}
+                      onPress={() => handleToggleCity(city)}
+                    >
+                      <Text style={[styles.prefChipText, active && { color: "#ffffff" }]}>
+                        {active ? "✓ " : ""}{city}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <View style={styles.customCityRow}>
+                <TextInput
+                  style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                  value={customCityInput}
+                  onChangeText={setCustomCityInput}
+                  placeholder={`Add another city in ${activeStateName}...`}
+                  placeholderTextColor="#64748b"
+                  onSubmitEditing={handleAddCustomCity}
+                />
+                <TouchableOpacity
+                  style={styles.addCityBtn}
+                  onPress={handleAddCustomCity}
+                  activeOpacity={0.85}
+                >
+                  <Plus size={15} color="#ffffff" />
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {/* 4. Audience — Pet Profiles */}
+          <Text style={[styles.sectionLabel, { marginTop: 16 }]}>AUDIENCE • PET PROFILES</Text>
+          <View style={styles.pillsWrapRow}>
+            {PET_HANDLER_OPTIONS.map((pref) => {
+              const active = petPreferences.includes(pref.id);
+              return (
+                <TouchableOpacity
+                  key={pref.id}
+                  style={[styles.prefChip, active && styles.prefChipActive]}
+                  onPress={() => handleTogglePetPreference(pref.id)}
+                  activeOpacity={0.85}
+                >
+                  <Users size={12} color={active ? "#ffffff" : "#94a3b8"} />
+                  <Text style={[styles.prefChipText, active && { color: "#ffffff" }]}>
+                    {pref.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          {/* 5. Add Budget — Estimated Number of Reach */}
+          <Text style={[styles.sectionLabel, { marginTop: 18 }]}>
+            ADD BUDGET • ESTIMATED NUMBER OF REACH
+          </Text>
+          <View style={styles.reachRow}>
+            {ESTIMATED_REACH_PRESETS.map((preset) => {
+              const active = !customReachInput.trim() && targetReach === preset;
+              return (
+                <TouchableOpacity
+                  key={preset}
+                  style={[styles.reachChip, active && styles.reachChipActive]}
+                  onPress={() => {
+                    setCustomReachInput("");
+                    setTargetReach(preset);
+                  }}
+                >
+                  <Text style={[styles.reachChipText, active && { color: "#ffffff" }]}>
+                    {preset >= 1000 ? `${preset / 1000}k` : preset}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <TextInput
+            style={[styles.input, { marginTop: 8 }]}
+            value={customReachInput}
+            onChangeText={setCustomReachInput}
+            placeholder="Or enter custom reach (e.g. 3500 people, min 100)"
+            placeholderTextColor="#64748b"
+            keyboardType="number-pad"
+          />
+
+          {/* 6. Total Tokens Required & Token Wallet */}
+          <View style={styles.tokenSummaryCard}>
+            <View style={styles.tokenHeaderRow}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <View style={styles.tokenIconCircle}>
+                  <Coins size={18} color="#2dd4bf" />
+                </View>
+                <View>
+                  <Text style={styles.tokenReqLabel}>Total Tokens Required</Text>
+                  <Text style={styles.tokenReqValue}>
+                    {requiredTokens.toLocaleString()} Tokens
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                style={styles.addTokenTopBtn}
+                onPress={handleToggleAddTokenPanel}
+                activeOpacity={0.85}
+              >
+                <Plus size={14} color="#ffffff" />
+                <Text style={styles.addTokenTopBtnText}>Add Token</Text>
               </TouchableOpacity>
+            </View>
+
+            <View style={styles.tokenMetaGrid}>
+              <Text style={styles.summaryLine}>
+                Action:{" "}
+                <Text style={styles.summaryStrong}>{AD_ACTION_META[ctaAction].label}</Text> • Reach:{" "}
+                <Text style={styles.summaryStrong}>~{effectiveReach.toLocaleString()} people</Text>
+              </Text>
+              <Text style={styles.summaryLine}>
+                Location:{" "}
+                <Text style={styles.summaryStrong}>
+                  {formatLocationSummary(encodedLocation, countryCode)}
+                </Text>
+              </Text>
+              <Text style={styles.summaryLine}>
+                Pet Profiles:{" "}
+                <Text style={styles.summaryStrong}>
+                  {petPreferences.includes("all")
+                    ? "All Profiles"
+                    : petPreferences
+                        .map((id) => PET_HANDLER_OPTIONS.find((o) => o.id === id)?.label || id)
+                        .join(", ")}
+                </Text>
+              </Text>
+            </View>
+
+            <View style={styles.walletBalanceRow}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Text style={styles.walletBalanceLabel}>Your Token Balance:</Text>
+                {loadingWallet ? (
+                  <ActivityIndicator size="small" color="#2dd4bf" />
+                ) : (
+                  <Text
+                    style={[
+                      styles.walletBalanceVal,
+                      { color: hasEnoughTokens ? "#10b981" : "#f59e0b" },
+                    ]}
+                  >
+                    {tokenBalance.toLocaleString()} Tokens
+                  </Text>
+                )}
+              </View>
+              <TouchableOpacity
+                onPress={hydrateWalletAndPricing}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <RefreshCw size={14} color="#94a3b8" />
+              </TouchableOpacity>
+            </View>
+
+            {!hasEnoughTokens && (
+              <Text style={styles.shortfallHint}>
+                Need {missingTokens.toLocaleString()} more token
+                {missingTokens === 1 ? "" : "s"} — tap below to pay on Paystack (Card, Bank Transfer, USSD & more).
+              </Text>
             )}
           </View>
 
-          {loadingCards ? (
-            <View style={styles.cardBox}>
-              <ActivityIndicator size="small" color="#06b6d4" />
-            </View>
-          ) : (
-            <>
-              {cards.length > 0 && !showAddCardForm && selectedCard && (
-                <View style={styles.savedCardRow}>
-                  <View style={styles.cardIconCircle}>
-                    <CreditCard size={18} color="#2dd4bf" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.savedCardTitle}>
-                      {String(selectedCard.cardType || "Card").toUpperCase()} •••• {selectedCard.last4}
-                    </Text>
-                    <Text style={styles.savedCardSub}>
-                      Exp {selectedCard.expMonth}/{selectedCard.expYear} • Auto-charges every{" "}
-                      {formatAdMoney(pricing.threshold, currency)}
-                    </Text>
-                  </View>
-                  <CheckCircle2 size={18} color="#10b981" />
-                </View>
-              )}
+          {/* Token Packs Drawer (shown when user taps Add Token or has pending Paystack verification) */}
+          {(showAddTokenBox || Boolean(pendingTokenRef)) && (
+            <View style={styles.addTokenBox}>
+              <View style={styles.addCardBadge}>
+                <ShieldCheck size={14} color="#10b981" />
+                <Text style={styles.addCardBadgeText}>
+                  Paystack Checkout ({currency} {AD_PRICING_CONFIG[currency].symbol})
+                </Text>
+              </View>
+              <Text style={styles.addCardDesc}>
+                Select a token pack to buy with Card, Bank Transfer, USSD, or OPay on Paystack:
+              </Text>
 
-              {showAddCardForm && (
-                <View style={styles.addCardBox}>
-                  <View style={styles.addCardBadge}>
-                    <ShieldCheck size={14} color="#10b981" />
-                    <Text style={styles.addCardBadgeText}>
-                      Paystack Encrypted Card Tokenization
-                    </Text>
-                  </View>
-                  <Text style={styles.addCardDesc}>
-                    Add your debit/credit card once via Paystack ({" "}
-                    {formatAdMoney(pricing.verifyAmount, currency)} verification hold). Your card is
-                    only billed automatically when accrued spend reaches{" "}
-                    {formatAdMoney(pricing.threshold, currency)}.
-                  </Text>
+              <View style={styles.packsWrapRow}>
+                {quickPackChoices.map((pack) => {
+                  const active = selectedTopUpTokens === pack;
+                  const packPrice = Number((pack * tokenConfig.tokenPrice).toFixed(2));
+                  return (
+                    <TouchableOpacity
+                      key={pack}
+                      style={[styles.packChip, active && styles.packChipActive]}
+                      onPress={() => setSelectedTopUpTokens(pack)}
+                    >
+                      <Text style={[styles.packChipTitle, active && { color: "#2dd4bf" }]}>
+                        +{pack.toLocaleString()} Tokens
+                      </Text>
+                      <Text style={[styles.packChipPrice, active && { color: "#ffffff" }]}>
+                        {formatAdMoney(packPrice, currency)}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
 
-                  <Text style={styles.inputLabel}>Billing Email for Receipts</Text>
+              {!user?.email && (
+                <>
+                  <Text style={[styles.inputLabel, { marginTop: 10 }]}>Receipt Email</Text>
                   <TextInput
                     style={styles.input}
-                    value={cardEmail}
-                    onChangeText={setCardEmail}
+                    value={topUpEmail}
+                    onChangeText={setTopUpEmail}
                     placeholder="you@example.com"
                     placeholderTextColor="#64748b"
                     keyboardType="email-address"
                     autoCapitalize="none"
                   />
-
-                  <TouchableOpacity
-                    style={[styles.paystackBtn, cardBusy && { opacity: 0.65 }]}
-                    onPress={handleStartAddCard}
-                    disabled={cardBusy}
-                    activeOpacity={0.85}
-                  >
-                    {cardBusy ? (
-                      <ActivityIndicator size="small" color="#ffffff" />
-                    ) : (
-                      <>
-                        <CreditCard size={16} color="#ffffff" />
-                        <Text style={styles.paystackBtnText}>
-                          Enter Card Details on Paystack ({formatAdMoney(pricing.verifyAmount, currency)})
-                        </Text>
-                      </>
-                    )}
-                  </TouchableOpacity>
-
-                  {pendingCardRef ? (
-                    <TouchableOpacity
-                      style={styles.verifyBtn}
-                      onPress={() => verifyCardReference(pendingCardRef, false)}
-                      disabled={cardBusy}
-                    >
-                      <RefreshCw size={14} color="#2dd4bf" />
-                      <Text style={styles.verifyBtnText}>
-                        Completed Card Entry? Tap to Verify & Save
-                      </Text>
-                    </TouchableOpacity>
-                  ) : null}
-                </View>
+                </>
               )}
-            </>
+
+              <TouchableOpacity
+                style={[styles.paystackBtn, tokenBusy && { opacity: 0.65 }]}
+                onPress={() => handleStartAddTokens(selectedTopUpTokens)}
+                disabled={tokenBusy}
+                activeOpacity={0.85}
+              >
+                {tokenBusy ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <>
+                    <Plus size={16} color="#ffffff" />
+                    <Text style={styles.paystackBtnText}>
+                      Pay {formatAdMoney(selectedTopUpCost, currency)} on Paystack (
+                      {selectedTopUpTokens.toLocaleString()} Tokens)
+                    </Text>
+                  </>
+                )}
+              </TouchableOpacity>
+
+              {pendingTokenRef ? (
+                <TouchableOpacity
+                  style={styles.verifyBtn}
+                  onPress={() => verifyTokenPayment(pendingTokenRef, false)}
+                  disabled={tokenBusy}
+                >
+                  <RefreshCw size={14} color="#2dd4bf" />
+                  <Text style={styles.verifyBtnText}>
+                    Completed Payment? Tap to Credit Tokens
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
           )}
-
-          {/* Billing Model Selection */}
-          <Text style={[styles.sectionLabel, { marginTop: 14 }]}>BILLING MODEL</Text>
-          <View style={styles.modelsColumn}>
-            {(["click", "view", "impression"] as AdBillingModel[]).map((modelKey) => {
-              const mCfg = pricing.models[modelKey];
-              const isSelected = billingModel === modelKey;
-              return (
-                <TouchableOpacity
-                  key={modelKey}
-                  style={[styles.modelCard, isSelected && styles.modelCardActive]}
-                  onPress={() => handleSelectModel(modelKey)}
-                  activeOpacity={0.85}
-                >
-                  <View style={styles.modelLeft}>
-                    {modelKey === "click" ? (
-                      <MousePointerClick size={16} color={isSelected ? "#2dd4bf" : "#94a3b8"} />
-                    ) : modelKey === "view" ? (
-                      <Play size={16} color={isSelected ? "#2dd4bf" : "#94a3b8"} />
-                    ) : (
-                      <Eye size={16} color={isSelected ? "#2dd4bf" : "#94a3b8"} />
-                    )}
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.modelTitle, isSelected && { color: "#ffffff" }]}>
-                        {mCfg.label}
-                      </Text>
-                      <Text style={styles.modelSub}>{mCfg.description}</Text>
-                    </View>
-                  </View>
-                  {isSelected && <CheckCircle2 size={16} color="#2dd4bf" />}
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          {/* Selectable Rate Tier */}
-          <Text style={[styles.sectionLabel, { marginTop: 14 }]}>
-            SELECT RATE PER {activeModelCfg.shortUnit.toUpperCase()}
-          </Text>
-          <View style={styles.pillsRow}>
-            {activeModelCfg.rates.map((r, idx) => {
-              const active = unitRate === r;
-              const tierNames = ["Standard", "Priority", "Top Boost"];
-              return (
-                <TouchableOpacity
-                  key={r}
-                  style={[styles.rateChip, active && styles.rateChipActive]}
-                  onPress={() => {
-                    hasUserEditedRef.current = true;
-                    setUnitRate(r);
-                  }}
-                >
-                  <Text style={[styles.rateChipLabel, active && { color: "#2dd4bf" }]}>
-                    {tierNames[idx] || "Custom"}
-                  </Text>
-                  <Text style={[styles.rateChipValue, active && { color: "#ffffff" }]}>
-                    {formatAdMoney(r, currency)}/{activeModelCfg.shortUnit}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          {/* Max Spend Cap */}
-          <Text style={[styles.sectionLabel, { marginTop: 14 }]}>MAX SPEND CAP</Text>
-          <View style={styles.pillsRow}>
-            {pricing.budgets.map((b) => {
-              const active = budgetCap === b;
-              return (
-                <TouchableOpacity
-                  key={b}
-                  style={[styles.budgetChip, active && styles.budgetChipActive]}
-                  onPress={() => {
-                    hasUserEditedRef.current = true;
-                    setBudgetCap(b);
-                  }}
-                >
-                  <Text style={[styles.budgetChipText, active && { color: "#ffffff" }]}>
-                    {formatAdMoney(b, currency)}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          {/* Placements */}
-          <Text style={[styles.sectionLabel, { marginTop: 14 }]}>AD PLACEMENTS</Text>
-          <View style={styles.countryRow}>
-            <TouchableOpacity
-              style={[styles.placementBtn, placements.includes("feed") && styles.placementBtnActive]}
-              onPress={() => togglePlacement("feed")}
-            >
-              <Text style={[styles.placementText, placements.includes("feed") && { color: "#ffffff" }]}>
-                {placements.includes("feed") ? "✓ " : ""}Home Video Feed
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.placementBtn, placements.includes("explore") && styles.placementBtnActive]}
-              onPress={() => togglePlacement("explore")}
-            >
-              <Text style={[styles.placementText, placements.includes("explore") && { color: "#ffffff" }]}>
-                {placements.includes("explore") ? "✓ " : ""}Top of Explore
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* Summary */}
-          <View style={styles.summaryBox}>
-            <Text style={styles.summaryTitle}>Boost Summary</Text>
-            <Text style={styles.summaryLine}>
-              Estimated delivery: up to <Text style={styles.summaryStrong}>{estimatedResults.toLocaleString()} {activeModelCfg.shortUnit}s</Text>
-            </Text>
-            <Text style={styles.summaryLine}>
-              Auto-charge threshold: <Text style={styles.summaryStrong}>{formatAdMoney(pricing.threshold, currency)}</Text> (capped at {formatAdMoney(budgetCap, currency)})
-            </Text>
-          </View>
         </ScrollView>
 
         {/* Bottom CTA */}
         <View style={styles.footer}>
-          <TouchableOpacity
-            style={[styles.launchBtn, submitting && { opacity: 0.65 }]}
-            onPress={selectedCard ? handleLaunch : () => setShowAddCardForm(true)}
-            disabled={submitting}
-            activeOpacity={0.85}
-          >
-            {submitting ? (
-              <ActivityIndicator size="small" color="#ffffff" />
-            ) : selectedCard ? (
-              <>
-                <TrendingUp size={18} color="#ffffff" />
-                <Text style={styles.launchBtnText}>
-                  Launch Boost • Up to {formatAdMoney(budgetCap, currency)}
-                </Text>
-              </>
-            ) : (
-              <>
-                <Plus size={18} color="#ffffff" />
-                <Text style={styles.launchBtnText}>Add Card Above to Launch Boost</Text>
-              </>
-            )}
-          </TouchableOpacity>
+          {hasEnoughTokens ? (
+            <TouchableOpacity
+              style={[styles.launchBtn, submitting && { opacity: 0.65 }]}
+              onPress={handleLaunch}
+              disabled={submitting}
+              activeOpacity={0.85}
+            >
+              {submitting ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <>
+                  <TrendingUp size={18} color="#ffffff" />
+                  <Text style={styles.launchBtnText}>
+                    Boost Now • Use {requiredTokens.toLocaleString()} Tokens
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={[
+                styles.launchBtn,
+                { backgroundColor: "#0d9488" },
+                tokenBusy && { opacity: 0.65 },
+              ]}
+              onPress={() => handleStartAddTokens(Math.max(10, missingTokens))}
+              disabled={tokenBusy}
+              activeOpacity={0.85}
+            >
+              {tokenBusy ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <>
+                  <Coins size={18} color="#ffffff" />
+                  <Text style={styles.launchBtnText}>
+                    Add {Math.max(10, missingTokens).toLocaleString()} Tokens • Pay{" "}
+                    {formatAdMoney(
+                      Number((Math.max(10, missingTokens) * tokenConfig.tokenPrice).toFixed(2)),
+                      currency
+                    )}
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
+          )}
         </View>
       </SafeAreaView>
     </Modal>
@@ -666,6 +1124,18 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   scrollContent: { padding: 16, paddingBottom: 32 },
+  duplicateBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "rgba(45, 212, 191, 0.1)",
+    borderWidth: 1,
+    borderColor: "rgba(45, 212, 191, 0.35)",
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 14,
+  },
+  duplicateBannerText: { color: "#cbd5e1", fontSize: 11.5, fontWeight: "600", flex: 1 },
   previewCard: {
     flexDirection: "row",
     alignItems: "center",
@@ -677,7 +1147,26 @@ const styles = StyleSheet.create({
     borderColor: "#1e293b",
     marginBottom: 16,
   },
-  previewThumb: { width: 64, height: 64, borderRadius: 10, backgroundColor: "#0d1117" },
+  previewMediaBox: {
+    width: 78,
+    height: 98,
+    borderRadius: 10,
+    backgroundColor: "#0d1117",
+    overflow: "hidden",
+    position: "relative",
+  },
+  previewThumb: { width: "100%", height: "100%" },
+  videoTagOverlay: {
+    position: "absolute",
+    bottom: 5,
+    right: 5,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: "rgba(6, 182, 212, 0.9)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   typeChip: {
     alignSelf: "flex-start",
     flexDirection: "row",
@@ -691,7 +1180,8 @@ const styles = StyleSheet.create({
   },
   typeChipText: { color: "#2dd4bf", fontSize: 9.5, fontWeight: "800" },
   previewTitle: { color: "#ffffff", fontSize: 13.5, fontWeight: "700" },
-  previewPrice: { color: "#10b981", fontSize: 12.5, fontWeight: "800", marginTop: 2 },
+  previewCaption: { color: "#94a3b8", fontSize: 11, marginTop: 2 },
+  previewPrice: { color: "#10b981", fontSize: 12.5, fontWeight: "800", marginTop: 3 },
   sectionLabel: {
     color: "#64748b",
     fontSize: 10.5,
@@ -699,45 +1189,162 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     marginBottom: 8,
   },
-  countryRow: { flexDirection: "row", gap: 8, marginBottom: 14 },
-  countryBtn: {
+  actionsColumn: { gap: 8 },
+  actionCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#161b22",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#1e293b",
+    padding: 11,
+  },
+  actionCardActive: {
+    borderColor: "#2dd4bf",
+    backgroundColor: "rgba(45, 212, 191, 0.08)",
+  },
+  actionLeft: { flexDirection: "row", alignItems: "center", gap: 10, flex: 1, marginRight: 8 },
+  actionIconBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    backgroundColor: "#0d1117",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  actionIconBoxActive: { backgroundColor: "rgba(45, 212, 191, 0.16)" },
+  actionTitle: { color: "#cbd5e1", fontSize: 13, fontWeight: "700" },
+  actionSub: { color: "#64748b", fontSize: 11, marginTop: 1 },
+  urlBox: {
+    marginTop: 10,
+    backgroundColor: "#161b22",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#2dd4bf",
+    padding: 12,
+  },
+  locScopeBtn: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 5,
+    gap: 6,
     backgroundColor: "#161b22",
     borderWidth: 1,
     borderColor: "#1e293b",
-    paddingVertical: 9,
     borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
   },
-  countryBtnActive: { backgroundColor: "#06b6d4", borderColor: "#06b6d4" },
-  countryBtnText: { color: "#94a3b8", fontSize: 12, fontWeight: "700" },
-  countryBtnTextActive: { color: "#ffffff" },
-  cardSectionHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  linkActionText: { color: "#2dd4bf", fontSize: 12, fontWeight: "700", marginBottom: 8 },
-  cardBox: {
+  locScopeBtnActive: { backgroundColor: "#06b6d4", borderColor: "#06b6d4" },
+  locScopeText: { color: "#94a3b8", fontSize: 12, fontWeight: "800" },
+  cityAllRow: { marginTop: 10 },
+  stateBox: {
+    marginTop: 10,
     backgroundColor: "#161b22",
-    padding: 16,
     borderRadius: 12,
-    alignItems: "center",
-  },
-  savedCardRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    backgroundColor: "#161b22",
     borderWidth: 1,
-    borderColor: "rgba(45, 212, 191, 0.35)",
-    borderRadius: 12,
+    borderColor: "#1e293b",
     padding: 12,
   },
-  cardIconCircle: {
+  stateHelpText: { color: "#94a3b8", fontSize: 11, lineHeight: 16, marginBottom: 8 },
+  searchWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#0d1117",
+    borderWidth: 1,
+    borderColor: "#1e293b",
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    marginBottom: 8,
+  },
+  searchInput: {
+    flex: 1,
+    color: "#ffffff",
+    fontSize: 12.5,
+    paddingVertical: 8,
+  },
+  stateScrollRow: { gap: 7, paddingVertical: 2 },
+  stateChip: {
+    backgroundColor: "#0d1117",
+    borderWidth: 1,
+    borderColor: "#1e293b",
+    borderRadius: 18,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  stateChipActive: { backgroundColor: "#06b6d4", borderColor: "#06b6d4" },
+  stateChipText: { color: "#cbd5e1", fontSize: 12, fontWeight: "700" },
+  cityChipActive: { backgroundColor: "#0d9488", borderColor: "#2dd4bf" },
+  customCityRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 10,
+  },
+  addCityBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: "#06b6d4",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  reachRow: { flexDirection: "row", gap: 7 },
+  reachChip: {
+    flex: 1,
+    backgroundColor: "#161b22",
+    borderWidth: 1,
+    borderColor: "#1e293b",
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: "center",
+  },
+  reachChipActive: { backgroundColor: "#06b6d4", borderColor: "#06b6d4" },
+  reachChipText: { color: "#94a3b8", fontSize: 12.5, fontWeight: "800" },
+  pillsWrapRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  prefChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "#161b22",
+    borderWidth: 1,
+    borderColor: "#1e293b",
+    borderRadius: 20,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  prefChipActive: { backgroundColor: "#06b6d4", borderColor: "#06b6d4" },
+  prefChipText: { color: "#94a3b8", fontSize: 12, fontWeight: "700" },
+  pillsRow: { flexDirection: "row", gap: 8 },
+  placementBtn: {
+    flex: 1,
+    backgroundColor: "#161b22",
+    borderWidth: 1,
+    borderColor: "#1e293b",
+    borderRadius: 10,
+    paddingVertical: 9,
+    alignItems: "center",
+  },
+  placementBtnActive: { backgroundColor: "rgba(16, 185, 129, 0.18)", borderColor: "#10b981" },
+  placementText: { color: "#94a3b8", fontSize: 12, fontWeight: "700" },
+  tokenSummaryCard: {
+    marginTop: 16,
+    backgroundColor: "#161b22",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "rgba(45, 212, 191, 0.35)",
+    padding: 14,
+  },
+  tokenHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  tokenIconCircle: {
     width: 38,
     height: 38,
     borderRadius: 10,
@@ -745,9 +1352,39 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  savedCardTitle: { color: "#ffffff", fontSize: 13.5, fontWeight: "800" },
-  savedCardSub: { color: "#94a3b8", fontSize: 11, marginTop: 2 },
-  addCardBox: {
+  tokenReqLabel: { color: "#94a3b8", fontSize: 11, fontWeight: "600" },
+  tokenReqValue: { color: "#ffffff", fontSize: 17, fontWeight: "900", marginTop: 1 },
+  addTokenTopBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    backgroundColor: "#06b6d4",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 9,
+  },
+  addTokenTopBtnText: { color: "#ffffff", fontSize: 12, fontWeight: "800" },
+  tokenMetaGrid: {
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: "#1e293b",
+    gap: 3,
+  },
+  walletBalanceRow: {
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: "#1e293b",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  walletBalanceLabel: { color: "#94a3b8", fontSize: 12, fontWeight: "600" },
+  walletBalanceVal: { fontSize: 13, fontWeight: "800" },
+  shortfallHint: { color: "#f59e0b", fontSize: 11.5, fontWeight: "600", marginTop: 6 },
+  addTokenBox: {
+    marginTop: 12,
     backgroundColor: "#161b22",
     borderRadius: 12,
     borderWidth: 1,
@@ -757,6 +1394,21 @@ const styles = StyleSheet.create({
   addCardBadge: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6 },
   addCardBadgeText: { color: "#10b981", fontSize: 11.5, fontWeight: "700" },
   addCardDesc: { color: "#94a3b8", fontSize: 11.5, lineHeight: 16, marginBottom: 10 },
+  packsWrapRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  packChip: {
+    minWidth: "47%",
+    flex: 1,
+    backgroundColor: "#0d1117",
+    borderWidth: 1,
+    borderColor: "#1e293b",
+    borderRadius: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    alignItems: "center",
+  },
+  packChipActive: { borderColor: "#2dd4bf", backgroundColor: "rgba(45, 212, 191, 0.12)" },
+  packChipTitle: { color: "#cbd5e1", fontSize: 12, fontWeight: "800" },
+  packChipPrice: { color: "#94a3b8", fontSize: 11.5, fontWeight: "700", marginTop: 2 },
   inputLabel: { color: "#cbd5e1", fontSize: 11.5, fontWeight: "600", marginBottom: 5 },
   input: {
     backgroundColor: "#0d1117",
@@ -767,9 +1419,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 9,
     fontSize: 13,
-    marginBottom: 10,
+    marginBottom: 4,
   },
   paystackBtn: {
+    marginTop: 10,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
@@ -792,68 +1445,6 @@ const styles = StyleSheet.create({
     borderColor: "rgba(45, 212, 191, 0.35)",
   },
   verifyBtnText: { color: "#2dd4bf", fontSize: 12, fontWeight: "700" },
-  modelsColumn: { gap: 8 },
-  modelCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#161b22",
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#1e293b",
-    padding: 11,
-  },
-  modelCardActive: {
-    borderColor: "#2dd4bf",
-    backgroundColor: "rgba(45, 212, 191, 0.08)",
-  },
-  modelLeft: { flexDirection: "row", alignItems: "center", gap: 10, flex: 1, marginRight: 8 },
-  modelTitle: { color: "#cbd5e1", fontSize: 13, fontWeight: "700" },
-  modelSub: { color: "#64748b", fontSize: 11, marginTop: 1 },
-  pillsRow: { flexDirection: "row", gap: 8 },
-  rateChip: {
-    flex: 1,
-    backgroundColor: "#161b22",
-    borderWidth: 1,
-    borderColor: "#1e293b",
-    borderRadius: 10,
-    paddingVertical: 8,
-    alignItems: "center",
-  },
-  rateChipActive: { borderColor: "#2dd4bf", backgroundColor: "rgba(45, 212, 191, 0.12)" },
-  rateChipLabel: { color: "#64748b", fontSize: 10, fontWeight: "700" },
-  rateChipValue: { color: "#cbd5e1", fontSize: 12, fontWeight: "800", marginTop: 2 },
-  budgetChip: {
-    flex: 1,
-    backgroundColor: "#161b22",
-    borderWidth: 1,
-    borderColor: "#1e293b",
-    borderRadius: 10,
-    paddingVertical: 9,
-    alignItems: "center",
-  },
-  budgetChipActive: { backgroundColor: "#06b6d4", borderColor: "#06b6d4" },
-  budgetChipText: { color: "#94a3b8", fontSize: 12, fontWeight: "800" },
-  placementBtn: {
-    flex: 1,
-    backgroundColor: "#161b22",
-    borderWidth: 1,
-    borderColor: "#1e293b",
-    borderRadius: 10,
-    paddingVertical: 9,
-    alignItems: "center",
-  },
-  placementBtnActive: { backgroundColor: "rgba(16, 185, 129, 0.18)", borderColor: "#10b981" },
-  placementText: { color: "#94a3b8", fontSize: 12, fontWeight: "700" },
-  summaryBox: {
-    marginTop: 6,
-    backgroundColor: "#161b22",
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#1e293b",
-    padding: 12,
-  },
-  summaryTitle: { color: "#ffffff", fontSize: 12.5, fontWeight: "800", marginBottom: 4 },
   summaryLine: { color: "#94a3b8", fontSize: 11.5, lineHeight: 17 },
   summaryStrong: { color: "#2dd4bf", fontWeight: "700" },
   footer: {
@@ -873,4 +1464,3 @@ const styles = StyleSheet.create({
   },
   launchBtnText: { color: "#ffffff", fontSize: 14, fontWeight: "800" },
 });
-

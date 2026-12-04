@@ -796,6 +796,45 @@ export default function ProfileScreen() {
               </View>
             ) : null}
             {profileStats?.bio ? <Text style={styles.bioText}>{profileStats.bio}</Text> : null}
+            <TouchableOpacity
+              style={{
+                marginTop: 10,
+                flexDirection: "row",
+                alignItems: "center",
+                alignSelf: "flex-start",
+                gap: 6,
+                backgroundColor: "rgba(45, 212, 191, 0.14)",
+                borderWidth: 1,
+                borderColor: "rgba(45, 212, 191, 0.4)",
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+                borderRadius: 20,
+              }}
+              activeOpacity={0.85}
+              onPress={() =>
+                setPromoteTarget({
+                  targetType: "profile",
+                  targetId: String(activeProfile?.id || user?.id || ""),
+                  title: activeProfile?.name || user?.name || "My Profile",
+                  image:
+                    profileStats?.coverImage ||
+                    activeProfile?.coverImage ||
+                    activeProfile?.photos?.[0] ||
+                    activeProfile?.avatar ||
+                    user?.avatar,
+                  caption: profileStats?.bio || `${activeProfile?.name || "Creator"} on Animandler`,
+                  category: isAnimal ? "Pet Profile" : "Creator Profile",
+                  adType: "image",
+                  advertiserName: activeProfile?.name || user?.name,
+                  advertiserAvatar: activeProfile?.avatar || user?.avatar,
+                })
+              }
+            >
+              <TrendingUp size={12} color="#2dd4bf" />
+              <Text style={{ color: "#2dd4bf", fontSize: 12, fontWeight: "800" }}>
+                Boost Profile (Get Followers)
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -1463,6 +1502,37 @@ export default function ProfileScreen() {
         visible={promotionsManagerVisible}
         userId={user?.id}
         onClose={() => setPromotionsManagerVisible(false)}
+        onDuplicateCampaign={(ad) => {
+          setPromotionsManagerVisible(false);
+          const rawTargetType = String(ad.targetType || "post");
+          const validTargetType: "product" | "service" | "event" | "post" | "profile" =
+            rawTargetType === "product" ||
+            rawTargetType === "service" ||
+            rawTargetType === "event" ||
+            rawTargetType === "profile"
+              ? rawTargetType
+              : "post";
+          setPromoteTarget({
+            targetType: validTargetType,
+            targetId: String(ad.targetId || ad.id),
+            title: ad.title,
+            image: ad.adType === "image" ? ad.mediaUrl : ad.advertiserAvatar,
+            videoUrl: ad.adType === "video" ? ad.mediaUrl : undefined,
+            caption: ad.caption,
+            category: ad.category,
+            price: ad.ctaPrice,
+            adType: ad.adType === "video" ? "video" : "image",
+            advertiserName: ad.advertiserName || activeProfile?.name || user?.name,
+            advertiserAvatar: ad.advertiserAvatar || activeProfile?.avatar || user?.avatar,
+            isDuplicate: true,
+            initialAction: ad.ctaAction,
+            initialUrl: ad.ctaAction === "visit_link" ? ad.ctaUrl : undefined,
+            initialReach: Number(ad.targetReach || 1000),
+            initialPets: Array.isArray(ad.petHandlerPreference) ? ad.petHandlerPreference : ["all"],
+            initialPlacements: Array.isArray(ad.placements) ? ad.placements : ["feed", "explore"],
+            initialLocationPreference: ad.locationPreference,
+          });
+        }}
       />
     </View>
   );

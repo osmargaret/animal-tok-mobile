@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { View, Image, StyleSheet, Platform } from "react-native";
 import { useVideoPlayer, VideoView } from "expo-video";
+import { isAppForeground, subscribeAppForeground } from "@/utils/audioSession";
 
 interface ModalVideoPlayerProps {
   videoUrl?: string;
@@ -8,11 +9,27 @@ interface ModalVideoPlayerProps {
 }
 
 function NativeModalVideo({ uri }: { uri: string }) {
+  const [appActive, setAppActive] = useState(isAppForeground());
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
     p.muted = false;
     p.play();
   });
+
+  useEffect(() => {
+    return subscribeAppForeground(setAppActive);
+  }, []);
+
+  useEffect(() => {
+    if (!player) return;
+    try {
+      if (appActive) {
+        player.play();
+      } else {
+        player.pause();
+      }
+    } catch {}
+  }, [player, appActive]);
 
   return (
     <VideoView

@@ -56,6 +56,11 @@ import GuestAuthModal from "@/components/GuestAuthModal";
 import { feedPosts } from "@/data/feedData";
 import { api, uploadMedia } from "@/services/api";
 import { SoundItem } from "@/data/soundsData";
+import {
+  isAppForeground,
+  stopAllPreviewSounds,
+  subscribeAppForeground,
+} from "@/utils/audioSession";
 
 export interface VideoFilter {
   id: string;
@@ -179,11 +184,13 @@ function NativeVideoPreview({
   uri,
   playbackSpeed,
   isMuted,
+  isActive = true,
   onDurationLoaded,
 }: {
   uri: string;
   playbackSpeed: number;
   isMuted: boolean;
+  isActive?: boolean;
   onDurationLoaded?: (dur: number) => void;
 }) {
   const [loadError, setLoadError] = useState(false);
@@ -207,10 +214,14 @@ function NativeVideoPreview({
   useEffect(() => {
     if (player && isReady) {
       try {
-        player.play();
+        if (isActive) {
+          player.play();
+        } else {
+          player.pause();
+        }
       } catch (e) {}
     }
-  }, [player, isReady]);
+  }, [player, isReady, isActive]);
 
   useEffect(() => {
     if (player && isReady) {
@@ -260,6 +271,7 @@ function VideoPreviewPlayer({
   trimStart,
   trimEnd,
   isMuted,
+  isActive = true,
   seekTime,
   onDurationLoaded,
   onCurrentTimeChange,
@@ -270,11 +282,22 @@ function VideoPreviewPlayer({
   trimStart: number;
   trimEnd: number;
   isMuted: boolean;
+  isActive?: boolean;
   seekTime?: number | null;
   onDurationLoaded?: (dur: number) => void;
   onCurrentTimeChange?: (cur: number) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      if (isActive) {
+        videoRef.current.play().catch(() => {});
+      } else {
+        videoRef.current.pause();
+      }
+    }
+  }, [isActive]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -352,6 +375,7 @@ function VideoPreviewPlayer({
         uri={uri}
         playbackSpeed={playbackSpeed}
         isMuted={isMuted}
+        isActive={isActive}
         onDurationLoaded={onDurationLoaded}
       />
     </VideoErrorBoundary>
@@ -687,12 +711,18 @@ export default function CreateScreen() {
   const [isMuted, setIsMuted] = useState(false);
   const [videoCurrentTime, setVideoCurrentTime] = useState<number>(0);
   const [seekTime, setSeekTime] = useState<number | null>(null);
+  const [isScreenFocused, setIsScreenFocused] = useState(true);
+  const [isAppActive, setIsAppActive] = useState(isAppForeground());
   const bgAudioRef = useRef<any>(null);
+
+  useEffect(() => {
+    return subscribeAppForeground(setIsAppActive);
+  }, []);
 
   // Sync background audio with preview on Web
   useEffect(() => {
     if (Platform.OS === "web") {
-      if (selectedSound?.previewUrl) {
+      if (selectedSound?.previewUrl && isScreenFocused && isAppActive && !soundModalVisible) {
         try {
           if (!bgAudioRef.current) {
             bgAudioRef.current = new Audio(selectedSound.previewUrl);
@@ -715,7 +745,7 @@ export default function CreateScreen() {
         bgAudioRef.current = null;
       }
     };
-  }, [selectedSound]);
+  }, [selectedSound, isScreenFocused, isAppActive, soundModalVisible]);
 
   const selectedFilter =
     VIDEO_FILTERS.find((f) => f.id === selectedFilterId) || VIDEO_FILTERS[0];
@@ -750,12 +780,25 @@ export default function CreateScreen() {
     return true;
   };
 
-  // Automatically open the camera viewfinder when the user enters the create tab
+  // Automatically open the camera viewfinder when the user enters the create tab,
+  // and guarantee any preview sound/video stops immediately when leaving the tab
   useFocusEffect(
     React.useCallback(() => {
+      setIsScreenFocused(true);
       if (!mediaUri) {
         setCameraModalVisible(true);
       }
+      return () => {
+        setIsScreenFocused(false);
+        setSoundModalVisible(false);
+        void stopAllPreviewSounds();
+        if (bgAudioRef.current) {
+          try {
+            bgAudioRef.current.pause();
+          } catch {}
+          bgAudioRef.current = null;
+        }
+      };
     }, [mediaUri])
   );
 
@@ -784,8 +827,11 @@ export default function CreateScreen() {
   };
 
   const handleDeleteMedia = () => {
+    void stopAllPreviewSounds();
+    setSoundModalVisible(false);
     setMediaUri(null);
     setIsVideo(false);
+    setSelectedSound(null);
     setSelectedFilterId("normal");
     setPlaybackSpeed(1.0);
     setTrimStart(0);
@@ -928,6 +974,8 @@ export default function CreateScreen() {
         console.warn("Failed to persist custom post:", e);
       }
 
+      setSoundModalVisible(false);
+      await stopAllPreviewSounds();
       if (bgAudioRef.current) { bgAudioRef.current.pause(); bgAudioRef.current = null; }
       setMediaUri(null);
       setSelectedSound(null);
@@ -940,6 +988,8 @@ export default function CreateScreen() {
       } as any);
     } catch (err: any) {
       console.error("Publish error:", err);
+      setSoundModalVisible(false);
+      void stopAllPreviewSounds();
       router.replace({
         pathname: "/(tabs)/",
         params: { refresh: String(Date.now()) },
@@ -1090,6 +1140,7 @@ export default function CreateScreen() {
                   trimStart={trimStart}
                   trimEnd={trimEnd}
                   isMuted={isMuted}
+                  isActive={isScreenFocused && isAppActive && !soundModalVisible && !cameraModalVisible && !switcherVisible}
                   seekTime={seekTime}
                   onDurationLoaded={handleDurationLoaded}
                   onCurrentTimeChange={(cur) => setVideoCurrentTime(cur)}
@@ -1447,6 +1498,16 @@ export default function CreateScreen() {
             </View>
             <TouchableOpacity onPress={() => setSoundModalVisible(true)}>
               <Text style={styles.soundBannerChange}>Change</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                void stopAllPreviewSounds();
+                setSelectedSound(null);
+              }}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              style={{ marginLeft: 8, padding: 4 }}
+            >
+              <X size={16} color="#94a3b8" />
             </TouchableOpacity>
           </View>
         )}

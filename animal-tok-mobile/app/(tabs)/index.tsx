@@ -27,6 +27,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { api } from "@/services/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { formatRelativeTime } from "@/utils/timeAgo";
+import { stopAllActiveSounds } from "@/utils/audioSession";
 
 export default function FeedScreen() {
   const insets = useSafeAreaInsets();
@@ -178,6 +179,7 @@ export default function FeedScreen() {
       loadFeed();
       return () => {
         setIsScreenFocused(false);
+        void stopAllActiveSounds();
       };
     }, [loadFeed])
   );
@@ -348,26 +350,32 @@ export default function FeedScreen() {
           keyExtractor={(item) => item.id.toString()}
           renderItem={({ item, index }) => (
             <View style={{ height: feedHeight }}>
-              {item.isAd ? (
-                <VerticalAdCard
-                  post={item}
-                  isActive={isScreenFocused && index === activeIndex}
-                />
-              ) : (
-                <VideoPost
-                  post={item}
-                  isActive={isScreenFocused && index === activeIndex}
-                  onCommentOpen={() => {
-                    if (!user) {
-                      setGuestAuthVisible(true);
-                      return;
-                    }
-                    setSelectedPost(item);
-                    setCommentsVisible(true);
-                  }}
-                  onAuthPrompt={() => setGuestAuthVisible(true)}
-                />
-              )}
+              {(() => {
+                const feedCanPlay =
+                  isScreenFocused &&
+                  !commentsVisible &&
+                  !notificationsVisible &&
+                  !profileSwitcherVisible &&
+                  !guestAuthVisible &&
+                  index === activeIndex;
+                return item.isAd ? (
+                  <VerticalAdCard post={item} isActive={feedCanPlay} />
+                ) : (
+                  <VideoPost
+                    post={item}
+                    isActive={feedCanPlay}
+                    onCommentOpen={() => {
+                      if (!user) {
+                        setGuestAuthVisible(true);
+                        return;
+                      }
+                      setSelectedPost(item);
+                      setCommentsVisible(true);
+                    }}
+                    onAuthPrompt={() => setGuestAuthVisible(true)}
+                  />
+                );
+              })()}
             </View>
           )}
         />

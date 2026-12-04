@@ -16,6 +16,14 @@ import { X, Search, Play, Pause, Check, Music, Sparkles, Flame, DollarSign } fro
 import { Audio } from "expo-av";
 import { SUGGESTED_SOUNDS, SoundItem } from "@/data/soundsData";
 import { api } from "@/services/api";
+import {
+  ensureForegroundAudioMode,
+  isAppForeground,
+  registerPreviewSound,
+  stopAllPreviewSounds,
+  subscribeAppForeground,
+  unloadSoundSafely,
+} from "@/utils/audioSession";
 
 interface SoundPickerModalProps {
   visible: boolean;
@@ -33,16 +41,20 @@ export default function SoundPickerModal({
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [playingId, setPlayingId] = useState<string | null>(null);
-  const [soundObject, setSoundObject] = useState<Audio.Sound | null>(null);
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [soundsList, setSoundsList] = useState<SoundItem[]>(SUGGESTED_SOUNDS);
+  const soundRef = useRef<Audio.Sound | null>(null);
   const webAudioRef = useRef<any>(null);
+  const loadTokenRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
 
   // Fetch live sounds catalog (promoted artist songs) on open
   useEffect(() => {
     if (visible) {
       api.getSoundsCatalog().then((remoteSounds: any) => {
-        if (Array.isArray(remoteSounds) && remoteSounds.length > 0) {
+        if (Array.isArray(remoteSounds) && remoteSounds.length > 0 && isMountedRef.current) {
           const merged: SoundItem[] = [...remoteSounds];
           for (const s of SUGGESTED_SOUNDS) {
             if (!merged.some((m) => m.id === s.id)) {
@@ -55,29 +67,47 @@ export default function SoundPickerModal({
     }
   }, [visible]);
 
-  // Stop audio playback when modal closes
-  useEffect(() => {
-    if (!visible) {
-      stopCurrentAudio();
-    }
-  }, [visible]);
-
   const stopCurrentAudio = async () => {
+    loadTokenRef.current += 1;
     if (webAudioRef.current) {
-      webAudioRef.current.pause();
+      try {
+        webAudioRef.current.pause();
+      } catch {}
       webAudioRef.current = null;
     }
-    if (soundObject) {
-      try {
-        await soundObject.stopAsync();
-        await soundObject.unloadAsync();
-      } catch (e) {
-        // ignore
-      }
-      setSoundObject(null);
+    const activeSound = soundRef.current;
+    soundRef.current = null;
+    if (activeSound) {
+      await unloadSoundSafely(activeSound);
     }
-    setPlayingId(null);
+    await stopAllPreviewSounds();
+    if (isMountedRef.current) {
+      setPlayingId(null);
+      setLoadingAudio(false);
+    }
   };
+
+  // Unmount and background guard: never leave preview audio looping outside this modal
+  useEffect(() => {
+    isMountedRef.current = true;
+    const unsubscribe = subscribeAppForeground((fg) => {
+      if (!fg) {
+        void stopCurrentAudio();
+      }
+    });
+    return () => {
+      isMountedRef.current = false;
+      unsubscribe();
+      void stopCurrentAudio();
+    };
+  }, []);
+
+  // Stop audio playback immediately when modal closes
+  useEffect(() => {
+    if (!visible) {
+      void stopCurrentAudio();
+    }
+  }, [visible]);
 
   const togglePreview = async (sound: SoundItem) => {
     if (playingId === sound.id) {
@@ -85,33 +115,68 @@ export default function SoundPickerModal({
       return;
     }
 
-    try {
-      setLoadingAudio(true);
-      await stopCurrentAudio();
+    await stopCurrentAudio();
+    if (!visibleRef.current || !isMountedRef.current || !isAppForeground()) return;
 
+    const myToken = ++loadTokenRef.current;
+    setLoadingAudio(true);
+    setPlayingId(sound.id);
+
+    try {
       if (Platform.OS === "web" && typeof window !== "undefined") {
+        if (loadTokenRef.current !== myToken || !visibleRef.current || !isMountedRef.current) {
+          return;
+        }
         const audio = new window.Audio(sound.previewUrl);
         audio.loop = true;
+        webAudioRef.current = audio;
         audio.play().catch((err) => {
           console.warn("Web audio autoplay prevented:", err);
         });
-        webAudioRef.current = audio;
-        setPlayingId(sound.id);
       } else {
+        await ensureForegroundAudioMode();
+        if (
+          loadTokenRef.current !== myToken ||
+          !visibleRef.current ||
+          !isMountedRef.current ||
+          !isAppForeground()
+        ) {
+          return;
+        }
+
         const { sound: newSound } = await Audio.Sound.createAsync(
           { uri: sound.previewUrl },
-          { shouldPlay: true, isLooping: true }
+          { shouldPlay: false, isLooping: true }
         );
-        setSoundObject(newSound);
-        setPlayingId(sound.id);
+        if (
+          loadTokenRef.current !== myToken ||
+          !visibleRef.current ||
+          !isMountedRef.current ||
+          !isAppForeground()
+        ) {
+          await unloadSoundSafely(newSound);
+          return;
+        }
+
+        registerPreviewSound(newSound);
+        soundRef.current = newSound;
+        await newSound.playAsync();
       }
     } catch (err) {
       console.warn("Could not preview audio:", err);
-      // Fallback: still show playing state for UI responsiveness
-      setPlayingId(sound.id);
+      if (isMountedRef.current && loadTokenRef.current === myToken) {
+        setPlayingId(null);
+      }
     } finally {
-      setLoadingAudio(false);
+      if (isMountedRef.current && loadTokenRef.current === myToken) {
+        setLoadingAudio(false);
+      }
     }
+  };
+
+  const handleClose = () => {
+    void stopCurrentAudio();
+    onClose();
   };
 
   const handleSelect = async (sound: SoundItem) => {
@@ -138,11 +203,11 @@ export default function SoundPickerModal({
   });
 
   return (
-    <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={handleClose}>
       <SafeAreaView style={styles.container}>
         {/* Header */}
         <View style={styles.header}>
-          <TouchableOpacity onPress={onClose} style={styles.closeBtn} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+          <TouchableOpacity onPress={handleClose} style={styles.closeBtn} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
             <X size={24} color="#ffffff" />
           </TouchableOpacity>
           <View style={styles.titleContainer}>
