@@ -49,6 +49,50 @@ interface PromoteModalProps {
   onLaunched?: (campaign: any) => void;
 }
 
+function mergeAdPricingMap(remote: any): typeof AD_PRICING_CONFIG {
+  if (!remote || typeof remote !== "object") return AD_PRICING_CONFIG;
+  const next: any = {
+    NGN: { ...AD_PRICING_CONFIG.NGN, models: { ...AD_PRICING_CONFIG.NGN.models } },
+    USD: { ...AD_PRICING_CONFIG.USD, models: { ...AD_PRICING_CONFIG.USD.models } },
+  };
+
+  for (const curr of ["NGN", "USD"] as const) {
+    const src = remote?.all?.[curr] || (remote?.currency === curr ? remote : null);
+    if (!src || typeof src !== "object") continue;
+    const def = AD_PRICING_CONFIG[curr];
+    const budgets = Array.isArray(src.budgets)
+      ? src.budgets.map(Number).filter((n: number) => Number.isFinite(n) && n > 0)
+      : [];
+    const mergedModels: any = { ...def.models };
+
+    for (const modelKey of ["click", "view", "impression"] as const) {
+      const mSrc = src.models?.[modelKey];
+      const mDef = def.models[modelKey];
+      if (!mSrc || typeof mSrc !== "object") continue;
+      const rates = Array.isArray(mSrc.rates)
+        ? mSrc.rates.map(Number).filter((n: number) => Number.isFinite(n) && n > 0)
+        : [];
+      mergedModels[modelKey] = {
+        ...mDef,
+        ...mSrc,
+        rates: rates.length > 0 ? rates : mDef.rates,
+        defaultRate: Number(mSrc.defaultRate) > 0 ? Number(mSrc.defaultRate) : mDef.defaultRate,
+        shortUnit: mSrc.shortUnit || mDef.shortUnit,
+      };
+    }
+
+    next[curr] = {
+      ...def,
+      verifyAmount: Number(src.verifyAmount) > 0 ? Number(src.verifyAmount) : def.verifyAmount,
+      threshold: Number(src.threshold) > 0 ? Number(src.threshold) : def.threshold,
+      budgets: budgets.length > 0 ? budgets : def.budgets,
+      models: mergedModels,
+    };
+  }
+
+  return next;
+}
+
 export default function PromoteModal({
   visible,
   item,
@@ -60,14 +104,16 @@ export default function PromoteModal({
 
   const isVideoPost = item.targetType === "post" && (item.adType === "video" || Boolean(item.videoUrl));
 
+  const [pricingMap, setPricingMap] = useState(AD_PRICING_CONFIG);
   const [countryCode, setCountryCode] = useState<"NG" | "US">(detectDefaultCountryCode());
   const currency = currencyForCountry(countryCode);
-  const pricing = AD_PRICING_CONFIG[currency];
+  const pricing = pricingMap[currency];
 
   const [billingModel, setBillingModel] = useState<AdBillingModel>(isVideoPost ? "view" : "click");
   const [unitRate, setUnitRate] = useState<number>(pricing.models[isVideoPost ? "view" : "click"].defaultRate);
-  const [budgetCap, setBudgetCap] = useState<number>(pricing.budgets[1]);
+  const [budgetCap, setBudgetCap] = useState<number>(pricing.budgets[1] ?? pricing.budgets[0]);
   const [placements, setPlacements] = useState<AdPlacement[]>(["feed", "explore"]);
+  const hasUserEditedRef = useRef(false);
 
   // Saved Card State
   const [cards, setCards] = useState<SavedCardSummary[]>([]);
@@ -101,30 +147,49 @@ export default function PromoteModal({
   };
 
   useEffect(() => {
+    let cancelled = false;
     if (visible && item) {
+      hasUserEditedRef.current = false;
       const defaultModel: AdBillingModel = isVideoPost ? "view" : "click";
       setBillingModel(defaultModel);
       const curr = currencyForCountry(countryCode);
-      setUnitRate(AD_PRICING_CONFIG[curr].models[defaultModel].defaultRate);
-      setBudgetCap(AD_PRICING_CONFIG[curr].budgets[1]);
+      const currentCfg = pricingMap[curr];
+      setUnitRate(currentCfg.models[defaultModel].defaultRate);
+      setBudgetCap(currentCfg.budgets[1] ?? currentCfg.budgets[0]);
       setPlacements(["feed", "explore"]);
       setCardEmail(user?.email || "");
       setPendingCardRef("");
       pendingRefForAppState.current = "";
       fetchCards();
+
+      api.getAdPricing(countryCode).then((remote) => {
+        if (cancelled || !remote) return;
+        const updatedMap = mergeAdPricingMap(remote);
+        setPricingMap(updatedMap);
+        if (!hasUserEditedRef.current) {
+          const updatedCfg = updatedMap[curr];
+          setUnitRate(updatedCfg.models[defaultModel].defaultRate);
+          setBudgetCap(updatedCfg.budgets[1] ?? updatedCfg.budgets[0]);
+        }
+      });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [visible, item?.targetId]);
 
   // Reset selected rate & budget cleanly whenever country/currency switches
   const handleSwitchCountry = (nextCountry: "NG" | "US") => {
+    hasUserEditedRef.current = true;
     setCountryCode(nextCountry);
     const nextCurr = currencyForCountry(nextCountry);
-    const cfg = AD_PRICING_CONFIG[nextCurr];
+    const cfg = pricingMap[nextCurr];
     setUnitRate(cfg.models[billingModel].defaultRate);
-    setBudgetCap(cfg.budgets[1]);
+    setBudgetCap(cfg.budgets[1] ?? cfg.budgets[0]);
   };
 
   const handleSelectModel = (model: AdBillingModel) => {
+    hasUserEditedRef.current = true;
     setBillingModel(model);
     setUnitRate(pricing.models[model].defaultRate);
   };
@@ -478,7 +543,10 @@ export default function PromoteModal({
                 <TouchableOpacity
                   key={r}
                   style={[styles.rateChip, active && styles.rateChipActive]}
-                  onPress={() => setUnitRate(r)}
+                  onPress={() => {
+                    hasUserEditedRef.current = true;
+                    setUnitRate(r);
+                  }}
                 >
                   <Text style={[styles.rateChipLabel, active && { color: "#2dd4bf" }]}>
                     {tierNames[idx] || "Custom"}
@@ -500,7 +568,10 @@ export default function PromoteModal({
                 <TouchableOpacity
                   key={b}
                   style={[styles.budgetChip, active && styles.budgetChipActive]}
-                  onPress={() => setBudgetCap(b)}
+                  onPress={() => {
+                    hasUserEditedRef.current = true;
+                    setBudgetCap(b);
+                  }}
                 >
                   <Text style={[styles.budgetChipText, active && { color: "#ffffff" }]}>
                     {formatAdMoney(b, currency)}
