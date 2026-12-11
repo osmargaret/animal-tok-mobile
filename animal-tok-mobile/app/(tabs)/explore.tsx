@@ -46,7 +46,7 @@ import {
   PawPrint,
   User as UserIcon,
 } from "lucide-react-native";
-import { feedPosts, type FeedPost } from "@/data/feedData";
+import { type FeedPost } from "@/data/feedData";
 import { marketProducts, marketServices, type ProductItem, type ServiceItem } from "@/data/marketData";
 import { useRouter, useFocusEffect, useLocalSearchParams } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -304,16 +304,10 @@ export default function ExploreScreen() {
       }
 
       // Merge Posts (local custom + live server; only fall back to static samples if offline/failed)
-      let customPosts: FeedPost[] = [];
-      try {
-        const storedPosts = await AsyncStorage.getItem("animaltok_custom_posts");
-        if (storedPosts) customPosts = JSON.parse(storedPosts);
-      } catch {}
-
       const mergedPosts: FeedPost[] = [];
       const seenPostIds = new Set<string>();
-      const postFallback = Array.isArray(serverFeed) ? serverFeed : feedPosts;
-      for (const p of [...customPosts, ...postFallback]) {
+      const postFallback = Array.isArray(serverFeed) ? serverFeed : [];
+      for (const p of postFallback) {
         const key = String(p.id);
         if (!seenPostIds.has(key) && !(p as any).isAd) {
           seenPostIds.add(key);
@@ -405,12 +399,28 @@ export default function ExploreScreen() {
     socket.on("post_deleted", refreshAll);
     socket.on("animal_created", refreshAll);
     socket.on("animal_updated", refreshAll);
+    socket.on("ad_updated", refreshAll);
+    socket.on("ad_deleted", refreshAll);
+    socket.on("sound_updated", refreshAll);
+    socket.on("sound_deleted", refreshAll);
+    socket.on("marketplace_updated", refreshAll);
+    socket.on("marketplace_deleted", refreshAll);
+    socket.on("post_suspended", refreshAll);
+    socket.on("post_restored", refreshAll);
 
     return () => {
       socket.off("post_created", refreshAll);
       socket.off("post_deleted", refreshAll);
       socket.off("animal_created", refreshAll);
       socket.off("animal_updated", refreshAll);
+      socket.off("ad_updated", refreshAll);
+      socket.off("ad_deleted", refreshAll);
+      socket.off("sound_updated", refreshAll);
+      socket.off("sound_deleted", refreshAll);
+      socket.off("marketplace_updated", refreshAll);
+      socket.off("marketplace_deleted", refreshAll);
+      socket.off("post_suspended", refreshAll);
+      socket.off("post_restored", refreshAll);
     };
   }, [user?.id, syncExploreData]);
 
@@ -670,7 +680,7 @@ export default function ExploreScreen() {
         found || {
           id: String(ad.targetId),
           name: ad.title || "Promoted Product",
-          price: ad.ctaPrice || "$19.99",
+          price: ad.ctaPrice || "",
           rating: "5.0",
           seller: ad.advertiserName || "Verified Seller",
           sellerId: ad.ownerId || "",
@@ -685,7 +695,7 @@ export default function ExploreScreen() {
         found || {
           id: String(ad.targetId),
           name: ad.title || "Promoted Service",
-          price: ad.ctaPrice || "$45.00",
+          price: ad.ctaPrice || "",
           rating: "5.0",
           provider: ad.advertiserName || "Top Rated Pro",
           providerId: ad.ownerId || "",

@@ -67,6 +67,29 @@ export default function SoundPickerModal({
     }
   }, [visible]);
 
+  useEffect(() => {
+    if (!visible) return;
+    const socket = api.connectSocket();
+    if (!socket) return;
+    const refreshSounds = () => {
+      api.getSoundsCatalog().then((remoteSounds: any) => {
+        if (Array.isArray(remoteSounds) && isMountedRef.current) {
+          const merged: SoundItem[] = [...remoteSounds];
+          for (const sound of SUGGESTED_SOUNDS) {
+            if (!merged.some((item) => item.id === sound.id)) merged.push(sound);
+          }
+          setSoundsList(merged);
+        }
+      }).catch(() => {});
+    };
+    socket.on("sound_updated", refreshSounds);
+    socket.on("sound_deleted", refreshSounds);
+    return () => {
+      socket.off("sound_updated", refreshSounds);
+      socket.off("sound_deleted", refreshSounds);
+    };
+  }, [visible]);
+
   const stopCurrentAudio = async () => {
     loadTokenRef.current += 1;
     if (webAudioRef.current) {

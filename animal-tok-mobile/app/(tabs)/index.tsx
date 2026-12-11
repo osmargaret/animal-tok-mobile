@@ -16,16 +16,16 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FlashList } from "@shopify/flash-list";
 import { Bell, ShieldCheck, PawPrint, MessageCircle, X, UserPlus } from "lucide-react-native";
 import { useRouter, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import VideoPost from "@/components/VideoPost.native";
 import VerticalAdCard from "@/components/VerticalAdCard.native";
 import CommentsModal from "@/components/CommentsModal.native";
 import ProfileSwitcherModal from "@/components/ProfileSwitcherModal.native";
 import NotificationsModal from "@/components/NotificationsModal.native";
 import GuestAuthModal from "@/components/GuestAuthModal";
-import { feedPosts, type FeedPost } from "@/data/feedData";
+import { type FeedPost } from "@/data/feedData";
 import { useAuth } from "@/contexts/AuthContext";
 import { api } from "@/services/api";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { formatRelativeTime } from "@/utils/timeAgo";
 import { stopAllActiveSounds } from "@/utils/audioSession";
 
@@ -36,6 +36,7 @@ export default function FeedScreen() {
   const router = useRouter();
   const { refresh, focusPostId } = useLocalSearchParams<{ refresh?: string; focusPostId?: string }>();
   const { activeProfile, switchProfile, user } = useAuth();
+  const queryClient = useQueryClient();
   const listRef = useRef<any>(null);
   
   const [activeIndex, setActiveIndex] = useState(0);
@@ -58,93 +59,38 @@ export default function FeedScreen() {
       return () => clearTimeout(timer);
     }
   }, [user]);
-  const [displayPosts, setDisplayPosts] = useState<FeedPost[]>(feedPosts);
+  const [displayPosts, setDisplayPosts] = useState<FeedPost[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
-  const loadFeed = useCallback(async (resetPage = true) => {
-    try {
-      const targetPage = resetPage ? 1 : page;
+  const feedQuery = useQuery({
+    queryKey: ["home-feed", String(focusPostId || "")],
+    queryFn: async () => {
+      const posts = await api.getFeedPosts(1, 10, focusPostId);
+      return Array.isArray(posts) ? posts : [];
+    },
+  });
 
-      // 1. Fetch server posts (forwarding focusPostId on page 1 so older promoted posts still appear)
-      let serverPosts = await api.getFeedPosts(targetPage, 10, resetPage ? focusPostId : undefined);
-      if (!serverPosts || serverPosts.length === 0) {
-        serverPosts = feedPosts;
+  useEffect(() => {
+    if (!feedQuery.data) return;
+    const merged = feedQuery.data.map((sp) => ({
+      ...sp,
+      time: formatRelativeTime(sp.createdAt || (sp as any)?.created_at || sp.time, sp.id),
+    }));
+    if (focusPostId) {
+      const focusIdx = merged.findIndex((p) => String(p.id) === String(focusPostId));
+      if (focusIdx > 0) {
+        const [focusedItem] = merged.splice(focusIdx, 1);
+        merged.unshift(focusedItem);
       }
-
-      // 2. Fetch locally persisted custom posts
-      let customPosts: FeedPost[] = [];
-      try {
-        const stored = await AsyncStorage.getItem("animaltok_custom_posts");
-        if (stored) {
-          customPosts = JSON.parse(stored);
-        }
-      } catch (e) {}
-
-      // In-memory newly created posts from feedPosts
-      const inMemoryNew = feedPosts.filter(
-        (fp) => !serverPosts.some((sp) => String(sp.id) === String(fp.id))
-      );
-
-      // Merge: newest custom & in-memory posts always show first at top of the feed
-      const merged: FeedPost[] = [];
-      const seen = new Set<string>();
-
-      for (const p of [...inMemoryNew, ...customPosts]) {
-        const idStr = String(p.id);
-        if (!seen.has(idStr)) {
-          seen.add(idStr);
-          merged.push({
-            ...p,
-            time: formatRelativeTime(p.createdAt || (p as any)?.created_at || p.time, p.id),
-          });
-        }
-      }
-
-      for (const sp of serverPosts) {
-        const idStr = String(sp.id);
-        if (!seen.has(idStr)) {
-          seen.add(idStr);
-          merged.push({
-            ...sp,
-            time: formatRelativeTime(sp.createdAt || (sp as any)?.created_at || sp.time, sp.id),
-          });
-        }
-      }
-
-      if (focusPostId) {
-        const focusIdx = merged.findIndex((p) => String(p.id) === String(focusPostId));
-        if (focusIdx > 0) {
-          const [focusedItem] = merged.splice(focusIdx, 1);
-          merged.unshift(focusedItem);
-        }
-      }
-
-      if (resetPage) {
-        setDisplayPosts(merged);
-        setPage(1);
-        setHasMore(serverPosts.length >= 10);
-        setActiveIndex(0);
-        if (listRef.current) {
-          try {
-            listRef.current.scrollToOffset({ offset: 0, animated: false });
-          } catch (e) {}
-        }
-      } else {
-        setDisplayPosts((prev) => {
-          const existingIds = new Set(prev.map((p) => String(p.id)));
-          const newPosts = serverPosts.filter((p) => !existingIds.has(String(p.id)));
-          return [...prev, ...newPosts];
-        });
-        setHasMore(serverPosts.length >= 10);
-      }
-      setFeedVersion((v) => v + 1);
-    } catch (e) {
-      // Fallback stays in displayPosts
     }
-  }, [page, focusPostId]);
+    setDisplayPosts(merged);
+    setPage(1);
+    setHasMore(feedQuery.data.length >= 10);
+    setFeedVersion((v) => v + 1);
+  }, [feedQuery.data, focusPostId]);
 
   const loadMorePosts = async () => {
     if (isLoadingMore || !hasMore) return;
@@ -176,33 +122,21 @@ export default function FeedScreen() {
   useFocusEffect(
     useCallback(() => {
       setIsScreenFocused(true);
-      loadFeed();
+      void queryClient.invalidateQueries({ queryKey: ["home-feed"] });
       return () => {
         setIsScreenFocused(false);
         void stopAllActiveSounds();
       };
-    }, [loadFeed])
+    }, [queryClient])
   );
 
   useEffect(() => {
-    if (refresh || focusPostId) {
-      loadFeed(true).then(() => {
-        setActiveIndex(0);
-        if (listRef.current) {
-          try {
-            listRef.current.scrollToOffset({ offset: 0, animated: true });
-          } catch (e) {}
-        }
-      });
-    }
-  }, [refresh, focusPostId, loadFeed]);
+    if (!refresh) return;
+    void queryClient.invalidateQueries({ queryKey: ["home-feed"] });
+  }, [refresh, queryClient]);
 
   useEffect(() => {
-    loadFeed();
-
-    // Connect to WebSocket for real-time post broadcasts, notifications & message alerts
-    const currentUserId = user?.id || "u_3";
-    const socket = api.connectSocket(currentUserId);
+    const socket = user?.id ? api.connectSocket(user.id) : api.connectSocket();
     if (socket) {
       socket.on("post_created", (newPost: any) => {
         const mappedPost: FeedPost = {
@@ -229,13 +163,28 @@ export default function FeedScreen() {
         if (listRef.current) {
           try {
             listRef.current.scrollToOffset({ offset: 0, animated: true });
-          } catch (e) {}
+          } catch (error) {
+            console.warn("Feed scroll position could not be restored", error);
+          }
         }
       });
 
       socket.on("post_deleted", ({ postId }: { postId: string }) => {
         setDisplayPosts((prev) => prev.filter((p) => String(p.id) !== String(postId)));
         setFeedVersion((v) => v + 1);
+      });
+      socket.on("post_suspended", ({ postId }: { postId: string }) => {
+        setDisplayPosts((prev) => prev.filter((p) => String(p.id) !== String(postId)));
+        setFeedVersion((v) => v + 1);
+      });
+      socket.on("post_restored", () => {
+        void queryClient.invalidateQueries({ queryKey: ["home-feed"] });
+      });
+      socket.on("ad_updated", () => {
+        void queryClient.invalidateQueries({ queryKey: ["home-feed"] });
+      });
+      socket.on("ad_deleted", () => {
+        void queryClient.invalidateQueries({ queryKey: ["home-feed"] });
       });
 
       socket.on("new_notification", () => {
@@ -251,18 +200,21 @@ export default function FeedScreen() {
       if (socket) {
         socket.off("post_created");
         socket.off("post_deleted");
+        socket.off("post_suspended");
+        socket.off("post_restored");
+        socket.off("ad_updated");
+        socket.off("ad_deleted");
         socket.off("new_notification");
         socket.off("new_message_alert");
       }
     };
-  }, [loadFeed, user?.id]);
+  }, [user?.id]);
 
   useEffect(() => {
-    // When active profile changes, reload the real feed
     if (activeProfile?.id) {
-      loadFeed(true);
+      void queryClient.invalidateQueries({ queryKey: ["home-feed"] });
     }
-  }, [activeProfile?.id, loadFeed]);
+  }, [activeProfile?.id, queryClient]);
 
   const onViewableItemsChanged = useRef(
     ({ viewableItems }: { viewableItems: ViewToken[] }) => {
@@ -321,6 +273,15 @@ export default function FeedScreen() {
         </View>
       </View>
 
+      {feedQuery.isError && displayPosts.length === 0 && (
+        <View style={{ paddingHorizontal: 24, paddingTop: 24 }}>
+          <Text style={{ color: "#e2e8f0", fontSize: 15, marginBottom: 12 }}>The feed could not be loaded.</Text>
+          <TouchableOpacity onPress={() => void feedQuery.refetch()}>
+            <Text style={{ color: "#2dd4bf", fontWeight: "700" }}>Try again</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       {/* Vertical Snap Video Feed with 50% threshold snap physics */}
       {feedHeight > 0 && (
         <FlashList
@@ -337,7 +298,7 @@ export default function FeedScreen() {
           refreshing={isRefreshing}
           onRefresh={async () => {
             setIsRefreshing(true);
-            await loadFeed(true);
+            await queryClient.invalidateQueries({ queryKey: ["home-feed"] });
             setIsRefreshing(false);
           }}
           onEndReached={loadMorePosts}
