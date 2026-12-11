@@ -8,7 +8,37 @@ import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { registerForPushNotificationsAsync, setupNotificationListeners } from "@/services/notifications";
 import { ensureForegroundAudioMode, subscribeAppForeground } from "@/utils/audioSession";
 
-import { Platform, View, StyleSheet } from "react-native";
+import { Platform, View, Text, StyleSheet } from "react-native";
+
+class StartupErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error("App startup render error:", error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View style={[styles.container, { alignItems: "center", justifyContent: "center", padding: 24 }]}>
+          <View style={{ width: 84, height: 84, borderRadius: 20, backgroundColor: "#027A69", alignItems: "center", justifyContent: "center", marginBottom: 18 }}>
+            <Text style={{ fontSize: 38 }}>🐾</Text>
+          </View>
+          <Text style={{ color: "#f8fafc", fontSize: 18, fontWeight: "800", textAlign: "center" }}>Animandler</Text>
+          <Text style={{ color: "#94a3b8", fontSize: 13, marginTop: 8, textAlign: "center" }}>The app needs a moment to recover. Please reopen it.</Text>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -24,17 +54,22 @@ function NotificationInitializer() {
 
   useEffect(() => {
     // Register push token when user logs in or on app launch
-    registerForPushNotificationsAsync(user?.id);
+    void registerForPushNotificationsAsync(user?.id).catch(() => {});
 
     // Handle user tapping on a notification
-    const cleanup = setupNotificationListeners((data) => {
-      if (data?.threadId) {
-        router.push({
-          pathname: "/(tabs)/message/[id]",
-          params: { id: data.threadId },
-        });
-      }
-    });
+    let cleanup = () => {};
+    try {
+      cleanup = setupNotificationListeners((data) => {
+        if (data?.threadId) {
+          router.push({
+            pathname: "/(tabs)/message/[id]",
+            params: { id: data.threadId },
+          });
+        }
+      });
+    } catch (error) {
+      console.warn("Notification listener setup skipped:", error);
+    }
 
     return () => {
       cleanup();
@@ -52,59 +87,61 @@ export default function RootLayout() {
   }, []);
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <NotificationInitializer />
-        <SafeAreaProvider>
-          <StatusBar style="light" backgroundColor="#0d1117" />
-          <View style={styles.container}>
-            <Stack
-              screenOptions={{
-                headerShown: false,
-                headerStyle: {
-                  backgroundColor: "#0d1117",
-                },
-                headerTintColor: "#ffffff",
-                headerTitleStyle: {
-                  fontWeight: "bold",
-                },
-                contentStyle: {
-                  backgroundColor: "#0d1117",
-                },
-                animation: "slide_from_right",
-              }}
-            >
-              <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-              <Stack.Screen
-                name="auth"
-                options={{
+    <StartupErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <NotificationInitializer />
+          <SafeAreaProvider>
+            <StatusBar style="light" backgroundColor="#0d1117" />
+            <View style={styles.container}>
+              <Stack
+                screenOptions={{
                   headerShown: false,
-                  presentation: "modal",
+                  headerStyle: {
+                    backgroundColor: "#0d1117",
+                  },
+                  headerTintColor: "#ffffff",
+                  headerTitleStyle: {
+                    fontWeight: "bold",
+                  },
+                  contentStyle: {
+                    backgroundColor: "#0d1117",
+                  },
+                  animation: "slide_from_right",
                 }}
-              />
-              <Stack.Screen
-                name="edit-profile"
-                options={{
-                  headerShown: false,
-                }}
-              />
-              <Stack.Screen
-                name="add-product"
-                options={{
-                  headerShown: false,
-                }}
-              />
-              <Stack.Screen
-                name="onboarding"
-                options={{
-                  headerShown: false,
-                }}
-              />
-            </Stack>
-          </View>
-        </SafeAreaProvider>
-      </AuthProvider>
-    </QueryClientProvider>
+              >
+                <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+                <Stack.Screen
+                  name="auth"
+                  options={{
+                    headerShown: false,
+                    presentation: "modal",
+                  }}
+                />
+                <Stack.Screen
+                  name="edit-profile"
+                  options={{
+                    headerShown: false,
+                  }}
+                />
+                <Stack.Screen
+                  name="add-product"
+                  options={{
+                    headerShown: false,
+                  }}
+                />
+                <Stack.Screen
+                  name="onboarding"
+                  options={{
+                    headerShown: false,
+                  }}
+                />
+              </Stack>
+            </View>
+          </SafeAreaProvider>
+        </AuthProvider>
+      </QueryClientProvider>
+    </StartupErrorBoundary>
   );
 }
 
