@@ -65,8 +65,8 @@ export default function AuthScreen() {
       }
       const hasLetter = /[a-zA-Z]/.test(password);
       const hasNumber = /[0-9]/.test(password);
-      if (password.length < 6 || !hasLetter || !hasNumber) {
-        Alert.alert("Password Requirement", "Password must be at least 6 characters long and contain both letters and numbers.");
+      if (password.length < 8 || !hasLetter || !hasNumber) {
+        Alert.alert("Password Requirement", "Password must be at least 8 characters long and contain both letters and numbers.");
         return;
       }
     }
@@ -86,17 +86,10 @@ export default function AuthScreen() {
           setRegEmail(email.trim());
           setRegOtpVisible(true);
           setResendCooldown(60);
-          if (res?.otp) {
-            Alert.alert(
-              "Verification Code",
-              `Your 6-digit verification code is:\n\n🔑 ${res.otp}\n\n(Enter this code to activate your account.)`
-            );
-          } else {
-            Alert.alert(
-              "Check Your Email 📬",
-              `We've sent a 6-digit verification code to ${email.trim()}. Please enter it below to activate your account.`
-            );
-          }
+          Alert.alert(
+            "Check Your Email",
+            `We've sent a 6-digit verification code to ${email.trim()}. Enter it below to activate your account.`
+          );
           return;
         }
         router.replace("/(tabs)/profile");
@@ -133,11 +126,7 @@ export default function AuthScreen() {
     try {
       const res = await api.resendRegistrationOtp(regEmail.trim());
       setResendCooldown(60);
-      if (res?.otp) {
-        Alert.alert("New Code", `Your new 6-digit verification code is:\n\n🔑 ${res.otp}`);
-      } else {
-        Alert.alert("Code Resent! 📬", `A fresh verification code has been sent to ${regEmail.trim()}.`);
-      }
+      Alert.alert("Code Resent", `A fresh verification code has been sent to ${regEmail.trim()}.`);
     } catch (e: any) {
       Alert.alert("Resend Failed", e.message || "Could not resend verification code. Please try again.");
     } finally {
@@ -153,15 +142,8 @@ export default function AuthScreen() {
     }
     setForgotLoading(true);
     try {
-      const res = await api.forgotPassword(resetEmail.trim());
-      if (res?.otp) {
-        Alert.alert(
-          "Verification Code",
-          `Your 6-digit verification code is:\n\n🔑 ${res.otp}\n\n(Enter this code on the next screen to reset your password.)`
-        );
-      } else {
-        Alert.alert("Code Sent! 📬", `We've sent a 6-digit verification code to ${resetEmail.trim()}. Please check your inbox.`);
-      }
+      await api.forgotPassword(resetEmail.trim());
+      Alert.alert("Code Sent", `A 6-digit verification code was sent to ${resetEmail.trim()}. Check your inbox.`);
       setForgotStep(2);
     } catch (e: any) {
       Alert.alert("Error", e.message || "Failed to send verification code. Please make sure the email is registered.");
@@ -338,20 +320,6 @@ export default function AuthScreen() {
             )}
           </TouchableOpacity>
 
-          {/* Quick Demo Login */}
-          <TouchableOpacity
-            style={styles.demoBtn}
-            onPress={async () => {
-              try {
-                await login("demo@animaltok.com", "demo123");
-                router.replace("/(tabs)/");
-              } catch (e: any) {
-                Alert.alert("Demo Account Notice", e.message || "Please register your account to continue.");
-              }
-            }}
-          >
-            <Text style={styles.demoBtnText}>⚡ Continue with Instant Demo Account</Text>
-          </TouchableOpacity>
         </ScrollView>
       </KeyboardAvoidingView>
 

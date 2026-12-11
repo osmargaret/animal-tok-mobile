@@ -3,13 +3,13 @@
     "name": "Animandler",
     "slug": "animandler",
     "owner": "maargarets-team",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "animaltok",
     "userInterfaceStyle": "dark",
     "splash": {
-      "image": "./assets/splash.png",
+      "image": "./assets/icon.png",
       "resizeMode": "contain",
       "backgroundColor": "#0F172A"
     },
@@ -30,12 +30,9 @@
         "backgroundColor": "#027A69"
       },
       "package": "com.animaltok.app",
-      "usesCleartextTraffic": true,
       "permissions": [
         "CAMERA",
         "RECORD_AUDIO",
-        "READ_EXTERNAL_STORAGE",
-        "WRITE_EXTERNAL_STORAGE",
         "POST_NOTIFICATIONS"
       ]
     },

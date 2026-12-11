@@ -2,7 +2,9 @@ import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { io, Socket } from "socket.io-client";
 import { formatRelativeTime } from "@/utils/timeAgo";
-import { feedPosts, type FeedPost } from "@/data/feedData";
+import { type FeedPost } from "@/data/feedData";
+import { readSessionToken, saveSessionToken } from "@/services/session";
+import { chargeForQuantity, paystackChargeIsConfirmed } from "@/utils/listedPrice";
 
 export function getBaseUrl(): string {
   let url = process.env.EXPO_PUBLIC_API_URL || "https://animal-tok-backend.onrender.com/api";
@@ -34,25 +36,87 @@ const BASE_URL = getBaseUrl();
 
 let globalSocket: Socket | null = null;
 let cachedAuthToken: string | null = null;
+let cachedUserId: string | null = null;
 let socketToken: string | null = null;
+let onUnauthorized: (() => void) | null = null;
+let unauthorizedInFlight = false;
 
-export function setAuthToken(token?: string | null) {
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  onUnauthorized = handler;
+}
+
+export function setAuthToken(token?: string | null, userId?: string | null) {
   cachedAuthToken = token ? String(token).trim() : null;
+  if (!cachedAuthToken) cachedUserId = null;
+  else if (userId) cachedUserId = String(userId);
+  void saveSessionToken(cachedAuthToken);
+}
+
+export function getSessionUserId(): string | null {
+  return cachedUserId;
+}
+
+/** Prefer the signed-in account over an id passed in from a screen. */
+export function sessionActor(requested?: string | null): string | null {
+  const sessionId = getSessionUserId();
+  if (sessionId) return sessionId;
+  const clean = requested ? String(requested).trim() : "";
+  if (!clean || clean === "null" || clean === "undefined") return null;
+  return clean;
 }
 
 export async function getAuthToken(): Promise<string | null> {
   if (cachedAuthToken) return cachedAuthToken;
+  const stored = await readSessionToken();
+  if (stored) {
+    cachedAuthToken = stored;
+    return cachedAuthToken;
+  }
   try {
     const raw = await AsyncStorage.getItem("animaltok_user");
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed?.token) {
         cachedAuthToken = String(parsed.token).trim();
+        if (parsed.id) cachedUserId = String(parsed.id);
+        delete parsed.token;
+        await saveSessionToken(cachedAuthToken);
+        await AsyncStorage.setItem("animaltok_user", JSON.stringify(parsed));
         return cachedAuthToken;
       }
     }
-  } catch {}
+  } catch (error) {
+    console.warn("Could not read a stored session token", error);
+  }
   return null;
+}
+
+type RequestInitWithAuth = RequestInit & { auth?: boolean };
+
+async function request(url: string, init: RequestInitWithAuth = {}): Promise<Response> {
+  const { auth = true, headers: initHeaders, ...rest } = init;
+  const headers: Record<string, string> = {};
+  if (initHeaders && typeof initHeaders === "object" && !(initHeaders instanceof Headers)) {
+    Object.assign(headers, initHeaders as Record<string, string>);
+  }
+  let sentToken = false;
+  if (auth) {
+    const token = await getAuthToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+      sentToken = true;
+    }
+  }
+  const res = await fetch(url, { ...rest, headers });
+  if (auth && sentToken && res.status === 401 && onUnauthorized && !unauthorizedInFlight) {
+    unauthorizedInFlight = true;
+    try {
+      onUnauthorized();
+    } finally {
+      unauthorizedInFlight = false;
+    }
+  }
+  return res;
 }
 
 export async function getAuthHeaders(extra: Record<string, string> = {}): Promise<Record<string, string>> {
@@ -85,7 +149,7 @@ export async function uploadMedia(
 
     // If it's a data URI (base64 from Web), send it via JSON
     if (localUri.startsWith("data:")) {
-      const response = await fetch(`${BASE_URL}/upload`, {
+      const response = await request(`${BASE_URL}/upload`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ data: localUri, folder, resourceType }),
@@ -128,23 +192,25 @@ export async function uploadMedia(
     formData.append("folder", folder);
     formData.append("resourceType", resourceType);
 
-    const response = await fetch(`${BASE_URL}/upload`, {
+    const response = await request(`${BASE_URL}/upload`, {
       method: "POST",
       headers: await getAuthHeaders(),
       body: formData,
     });
 
     if (!response.ok) {
-      console.warn("Upload failed on server, using local fallback");
-      return localUri;
+      console.warn("Upload failed on server");
+      return null;
     }
 
     const data = await response.json();
-    const rawUrl = data.secure_url || data.url || localUri;
-    return normalizeMediaUrl(rawUrl) || rawUrl;
+    const rawUrl = data.secure_url || data.url || "";
+    const normalized = normalizeMediaUrl(rawUrl) || rawUrl;
+    if (!/^https?:\/\//i.test(normalized)) return null;
+    return normalized;
   } catch (e) {
     console.error("uploadMedia error:", e);
-    return localUri;
+    return null;
   }
 }
 
@@ -270,7 +336,7 @@ export const api = {
   /**
    * Connect to the real-time websocket
    */
-  connectSocket: (userIdOrProfileId?: string) => {
+  connectSocket: (profileRoomId?: string) => {
     const activeToken = cachedAuthToken;
     if (globalSocket && socketToken !== activeToken) {
       globalSocket.disconnect();
@@ -288,21 +354,16 @@ export const api = {
       });
 
       globalSocket.on("connect", () => {
-        console.log("🔌 Connected to real-time socket server:", globalSocket?.id);
+        console.log("Connected to real-time socket server:", globalSocket?.id);
       });
     }
 
-    if (userIdOrProfileId) {
-      if (globalSocket.connected) {
-        globalSocket.emit("join_user", userIdOrProfileId);
-        globalSocket.emit("join_profile", userIdOrProfileId);
-      } else {
-        globalSocket.once("connect", () => {
-          globalSocket?.emit("join_user", userIdOrProfileId);
-          globalSocket?.emit("join_profile", userIdOrProfileId);
-        });
-      }
-    }
+    const join = () => {
+      if (cachedUserId) globalSocket?.emit("join_user", cachedUserId);
+      if (profileRoomId) globalSocket?.emit("join_profile", profileRoomId);
+    };
+    if (globalSocket.connected) join();
+    else globalSocket.once("connect", join);
     return globalSocket;
   },
 
@@ -319,302 +380,181 @@ export const api = {
   },
 
   /**
-   * Fetch an animal profile by ID from the Express backend with local fallback
+   * Fetch an animal profile by ID. Returns null when the profile cannot be loaded.
    */
   getAnimalProfile: async (id: string) => {
     try {
-      const response = await fetch(`${BASE_URL}/animal/${id}`);
-      if (!response.ok) throw new Error("Failed to fetch");
+      const response = await request(`${BASE_URL}/animal/${id}`);
+      if (!response.ok) return null;
       const data = await response.json();
       return {
         ...data,
         avatar: normalizeMediaUrl(data.avatar) || data.avatar,
         coverImage: normalizeMediaUrl(data.coverImage) || data.coverImage,
         followers: Number(data.followers ?? data.followersCount ?? 0),
-        handler: data.handler || data.handlerName || "Alex Morgan",
-        photos: Array.isArray(data.photos) ? data.photos.map((ph: string) => normalizeMediaUrl(ph) || ph) : [
-          "https://images.unsplash.com/photo-1552053831-71594a27632d?w=500&auto=format&fit=crop&q=80",
-          "https://images.unsplash.com/photo-1537151625747-768eb6cf92b2?w=500&auto=format&fit=crop&q=80"
-        ]
+        handler: data.handler || data.handlerName || "",
+        photos: Array.isArray(data.photos) ? data.photos.map((ph: string) => normalizeMediaUrl(ph) || ph) : [],
       };
     } catch (e) {
-      console.warn("Backend profile fetch failed, using fallback mock", e);
-      
-      if (profileCache[id]) {
-        return profileCache[id];
-      }
-
-      let defaultData;
-      if (id === "2" || id.toLowerCase().includes("luna")) {
-        defaultData = {
-          id: "2",
-          name: "Luna",
-          username: "@luna.cat",
-          followers: 0,
-          likes: "0",
-          bio: "Box enthusiast and laser pointer chaser 📦🐈",
-          breed: "Maine Coon",
-          age: "4 yrs",
-          location: "Austin, TX",
-          handler: "Alex Morgan",
-          avatar: "🐈",
-          coverImage: "https://images.unsplash.com/photo-1514888286974-6c03e2ca1dba?w=800&auto=format&fit=crop&q=80",
-          photos: [
-            "https://images.unsplash.com/photo-1514888286974-6c03e2ca1dba?w=500&auto=format&fit=crop&q=80",
-            "https://images.unsplash.com/photo-1513360371669-4adf3dd7dff8?w=500&auto=format&fit=crop&q=80",
-            "https://images.unsplash.com/photo-1573865526739-10659fec78a5?w=500&auto=format&fit=crop&q=80"
-          ]
-        };
-      } else if (id === "3" || id.toLowerCase().includes("coco")) {
-        defaultData = {
-          id: "3",
-          name: "Coco",
-          username: "@coco.parrot",
-          followers: 0,
-          likes: "0",
-          bio: "Talkative and loves seeds! 🦜✨",
-          breed: "Macaw Parrot",
-          age: "6 yrs",
-          location: "Austin, TX",
-          handler: "Alex Morgan",
-          avatar: "🦜",
-          coverImage: "https://images.unsplash.com/photo-1552728089-57bdde30beb3?w=800&auto=format&fit=crop&q=80",
-          photos: [
-            "https://images.unsplash.com/photo-1552728089-57bdde30beb3?w=500&auto=format&fit=crop&q=80",
-            "https://images.unsplash.com/photo-1601138248889-8d8a7c29bece?w=500&auto=format&fit=crop&q=80"
-          ]
-        };
-      } else if (id === "1" || id === "bailey" || id.toLowerCase().includes("bailey")) {
-        defaultData = {
-          id: "1",
-          name: "Bailey",
-          username: "@bailey.thelab",
-          followers: 0,
-          likes: "0",
-          bio: "Obsessed with tennis balls & park swims. 🎾🐕",
-          breed: "Golden Retriever",
-          age: "2 yrs",
-          location: "Austin, TX",
-          handler: "Alex Morgan",
-          avatar: "🐕",
-          coverImage: "https://images.unsplash.com/photo-1552053831-71594a27632d?w=800&auto=format&fit=crop&q=80",
-          photos: [
-            "https://images.unsplash.com/photo-1552053831-71594a27632d?w=500&auto=format&fit=crop&q=80",
-            "https://images.unsplash.com/photo-1537151625747-768eb6cf92b2?w=500&auto=format&fit=crop&q=80",
-            "https://images.unsplash.com/photo-1543466835-00a7907e9de1?w=500&auto=format&fit=crop&q=80"
-          ]
-        };
-      } else {
-        defaultData = {
-          id: id,
-          name: id.startsWith("a_") ? "Pet" : id.charAt(0).toUpperCase() + id.slice(1),
-          username: `@${id.toLowerCase().replace(/[^a-z0-9_]/g, "")}.pet`,
-          followers: 0,
-          likes: "0",
-          bio: "Loving life on AnimalTok! 🐾",
-          breed: "Pet",
-          age: "1 yr",
-          location: "Global",
-          handler: "Alex Morgan",
-          avatar: "🐾",
-          coverImage: "https://images.unsplash.com/photo-1548199973-03cce0bbc87b?w=800&auto=format&fit=crop&q=80",
-          photos: []
-        };
-      }
-      
-      // If we have cached edits for this profile, merge them
-      if (profileCache[id]) {
-        return { ...defaultData, ...profileCache[id] };
-      }
-      return defaultData;
+      console.warn("Backend profile fetch failed", e);
+      return profileCache[id] || null;
     }
   },
 
   /**
-   * Create a new animal profile in backend and local cache
+   * Create a new animal profile. Returns null when the server does not save it.
    */
   createAnimal: async (data: any) => {
     try {
-      const response = await fetch(`${BASE_URL}/animals/create`, {
+      const response = await request(`${BASE_URL}/animals/create`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(data),
       });
-      if (response.ok) {
-        const result = await response.json();
-        if (result && result.id) {
-          profileCache[result.id] = result;
-        }
-        return result;
-      }
+      if (!response.ok) return null;
+      const result = await response.json();
+      if (result?.id) profileCache[result.id] = result;
+      return result;
     } catch (e) {
-      console.warn("createAnimal network failed, using local result:", e);
+      console.warn("createAnimal failed", e);
+      return null;
     }
-    const fallbackId = `a_${Date.now()}`;
-    const localAnimal = {
-      id: fallbackId,
-      ...data,
-      followers: 0,
-      likes: "0",
-    };
-    profileCache[fallbackId] = localAnimal;
-    return localAnimal;
   },
 
   /**
-   * Update profile data (Neon Postgres backend + local cache)
-   * Supports both animal profiles (/api/animals/:id) and handler profiles (/api/auth/me)
+   * Update an animal profile or the signed-in user. Returns null when the server rejects the save.
    */
   updateProfile: async (id: string, data: any) => {
     try {
-      profileCache[id] = { ...(profileCache[id] || {}), ...data };
-
       const isUser = id.startsWith("u_") || id.startsWith("user-");
       const url = isUser ? `${BASE_URL}/auth/me` : `${BASE_URL}/animals/${id}`;
-      const body = isUser ? { userId: id, ...data } : data;
-
-      const response = await fetch(url, {
+      const body = isUser ? { ...data } : data;
+      const response = await request(url, {
         method: "PUT",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(body),
       });
-
       if (response.ok) {
         const updated = await response.json();
-        profileCache[id] = { ...profileCache[id], ...(updated.animal || updated.user || updated) };
+        profileCache[id] = { ...(profileCache[id] || {}), ...data, ...(updated.animal || updated.user || updated) };
         return { success: true, data: updated };
       }
-
-      // If animal PUT failed with 404, try user PUT
       if (!isUser && response.status === 404) {
-        const userRes = await fetch(`${BASE_URL}/auth/me`, {
+        const userRes = await request(`${BASE_URL}/auth/me`, {
           method: "PUT",
           headers: await getAuthHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ userId: id, ...data }),
+          body: JSON.stringify(data),
         });
-        if (userRes.ok) return { success: true };
+        if (userRes.ok) {
+          const updated = await userRes.json().catch(() => ({}));
+          return { success: true, data: updated };
+        }
       }
-
-      return { success: true };
+      return null;
     } catch (e) {
-      console.warn("Backend updateProfile failed, saved to local cache:", e);
-      return { success: true };
+      console.warn("Backend updateProfile failed", e);
+      return null;
+    }
+  },
+
+  getMe: async () => {
+    try {
+      const response = await request(`${BASE_URL}/auth/me`);
+      if (!response.ok) return null;
+      const data = await response.json();
+      return data.user || data;
+    } catch (e) {
+      console.warn("Failed to load the signed-in profile", e);
+      return null;
+    }
+  },
+
+  updateMe: async (data: Record<string, unknown>) => {
+    try {
+      const response = await request(`${BASE_URL}/auth/me`, {
+        method: "PUT",
+        headers: await getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(data),
+      });
+      if (!response.ok) return null;
+      const body = await response.json().catch(() => ({}));
+      return body.user || body;
+    } catch (e) {
+      console.warn("Failed to update the signed-in profile", e);
+      return null;
     }
   },
 
   /**
-   * Fetch handler profile data from backend with cache & fallback
+   * Fetch handler profile data. Returns null when the account cannot be loaded.
    */
   getHandlerProfile: async (id: string) => {
-    const defaultData = {
-      followers: 0,
-      following: 0,
-      likes: "0",
-      bio: "Pet parent & animal advocate. Managing profiles for Bailey, Luna, and Coco! 🐾",
-      name: "Alex Morgan",
-      username: "@alex.morgan",
-      badges: [
-        { icon: "🏆", label: "Top Creator 2026" },
-        { icon: "🎓", label: "Good Citizen Dog" }
-      ]
-    };
-
     try {
-      const response = await fetch(`${BASE_URL}/auth/me?userId=${encodeURIComponent(id)}`, {
+      const response = await request(`${BASE_URL}/auth/me`, {
         headers: await getAuthHeaders(),
       });
-      if (response.ok) {
-        const data = await response.json();
-        if (data.user) {
-          return {
-            ...defaultData,
-            name: data.user.name,
-            username: data.user.username.startsWith("@") ? data.user.username : `@${data.user.username}`,
-            bio: data.user.bio || defaultData.bio,
-            ...(profileCache[id] || {})
-          };
-        }
-      }
+      if (!response.ok) return null;
+      const data = await response.json();
+      const user = data.user || data;
+      if (!user) return null;
+      return {
+        id: user.id || id,
+        followers: Number(user.followers ?? user.followersCount ?? 0),
+        following: Number(user.following ?? user.followingCount ?? 0),
+        likes: String(user.likes ?? "0"),
+        bio: user.bio || "",
+        name: user.name || "",
+        username: user.username
+          ? (String(user.username).startsWith("@") ? user.username : `@${user.username}`)
+          : "",
+        ...(profileCache[id] || {}),
+      };
     } catch (e) {
-      console.warn("Backend handler fetch failed, using fallback:", e);
+      console.warn("Backend handler fetch failed", e);
+      return null;
     }
-
-    if (profileCache[id]) {
-      return { ...defaultData, ...profileCache[id] };
-    }
-    return defaultData;
   },
 
-  /**
-   * Check if user is following an animal
-   */
   checkIsFollowing: async (animalId: string, userId: string) => {
+    const actor = sessionActor(userId);
+    if (!actor) return false;
     try {
-      const response = await fetch(`${BASE_URL}/follow/check?animalId=${encodeURIComponent(animalId)}&userId=${encodeURIComponent(userId)}`);
-      if (response.ok) {
-        const data = await response.json();
-        return !!data.isFollowing;
-      }
-    } catch (e) {}
-
-    // Local fallback check
-    try {
-      const stored = await AsyncStorage.getItem("animaltok_followed_animals");
-      if (stored) {
-        const list = JSON.parse(stored);
-        if (Array.isArray(list)) {
-          return list.includes(String(animalId).toLowerCase());
-        }
-      }
-    } catch (e) {}
-    return false;
+      const response = await request(`${BASE_URL}/follow/check?animalId=${encodeURIComponent(animalId)}&userId=${encodeURIComponent(actor)}`);
+      if (!response.ok) return false;
+      const data = await response.json();
+      return !!data.isFollowing;
+    } catch {
+      return false;
+    }
   },
 
-  /**
-   * Toggle follow state via POST to Express API
-   */
   toggleFollow: async (animalId: string, userId: string) => {
-    // 1. Maintain local persisted state
-    let localNext = true;
+    const actor = sessionActor(userId);
+    if (!actor) return null;
     try {
-      const stored = await AsyncStorage.getItem("animaltok_followed_animals");
-      let list: string[] = stored ? JSON.parse(stored) : [];
-      if (!Array.isArray(list)) list = [];
-      const idKey = String(animalId).toLowerCase();
-      if (list.includes(idKey)) {
-        list = list.filter((x) => x !== idKey);
-        localNext = false;
-      } else {
-        list.push(idKey);
-        localNext = true;
-      }
-      await AsyncStorage.setItem("animaltok_followed_animals", JSON.stringify(list));
-    } catch (e) {}
-
-    try {
-      const response = await fetch(`${BASE_URL}/follow`, {
+      const response = await request(`${BASE_URL}/follow`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ animalId, userId })
+        body: JSON.stringify({ animalId, userId: actor }),
       });
-      if (response.ok) {
-        return await response.json();
-      }
+      if (!response.ok) return null;
+      return await response.json();
     } catch (e) {
-      console.warn("Backend follow toggle failed, using local fallback:", e);
+      console.warn("Backend follow toggle failed", e);
+      return null;
     }
-    return { isFollowing: localNext, followerCount: localNext ? 1 : 0 };
   },
 
   /**
    * Real-time like post
    */
   likePost: async (postId: string, userId?: string) => {
+    const actor = sessionActor(userId);
     try {
-      const response = await fetch(`${BASE_URL}/posts/${postId}/like`, {
+      const response = await request(`${BASE_URL}/posts/${postId}/like`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ userId })
+        body: JSON.stringify({ userId: actor })
       });
       if (!response.ok) throw new Error("Failed to like post");
       const data = await response.json();
@@ -634,7 +574,7 @@ export const api = {
    */
   sharePost: async (postId: string) => {
     try {
-      const response = await fetch(`${BASE_URL}/posts/${postId}/share`, {
+      const response = await request(`${BASE_URL}/posts/${postId}/share`, {
         method: "POST",
         headers: { "Content-Type": "application/json" }
       });
@@ -653,7 +593,7 @@ export const api = {
    */
   commentPost: async (postId: string, comment: any) => {
     try {
-      const response = await fetch(`${BASE_URL}/posts/${postId}/comment`, {
+      const response = await request(`${BASE_URL}/posts/${postId}/comment`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(comment)
@@ -671,7 +611,7 @@ export const api = {
    */
   getComments: async (postId: string) => {
     try {
-      const response = await fetch(`${BASE_URL}/posts/${postId}/comments`);
+      const response = await request(`${BASE_URL}/posts/${postId}/comments`);
       if (!response.ok) return [];
       const data = await response.json();
       if (!Array.isArray(data)) return [];
@@ -692,9 +632,10 @@ export const api = {
    * Fetch live notifications
    */
   getNotifications: async (userId?: string) => {
-    if (!userId || userId === "null" || userId === "undefined") return [];
+    const actor = sessionActor(userId);
+    if (!actor) return [];
     try {
-      const response = await fetch(`${BASE_URL}/notifications?userId=${encodeURIComponent(userId)}`, {
+      const response = await request(`${BASE_URL}/notifications?userId=${encodeURIComponent(actor)}`, {
         headers: await getAuthHeaders(),
       });
       if (!response.ok) throw new Error("Failed to fetch notifications");
@@ -709,12 +650,13 @@ export const api = {
    * Mark all notifications as read
    */
   markNotificationsRead: async (userId?: string) => {
-    if (!userId || userId === "null" || userId === "undefined") return { success: false };
+    const actor = sessionActor(userId);
+    if (!actor) return { success: false };
     try {
-      const response = await fetch(`${BASE_URL}/notifications/read-all`, {
+      const response = await request(`${BASE_URL}/notifications/read-all`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ userId })
+        body: JSON.stringify({ userId: actor })
       });
       return await response.json();
     } catch (e) {
@@ -727,9 +669,10 @@ export const api = {
    * Fetch user conversation threads for the Inbox
    */
   getInboxThreads: async (userId?: string) => {
-    if (!userId || userId === "null" || userId === "undefined") return [];
+    const actor = sessionActor(userId);
+    if (!actor) return [];
     try {
-      const response = await fetch(`${BASE_URL}/messages/threads?userId=${encodeURIComponent(userId)}`, {
+      const response = await request(`${BASE_URL}/messages/threads?userId=${encodeURIComponent(actor)}`, {
         headers: await getAuthHeaders(),
       });
       if (!response.ok) throw new Error("Failed to fetch inbox threads");
@@ -758,15 +701,14 @@ export const api = {
         limit: String(limit),
       });
       if (focusPostId) q.set("focusPostId", String(focusPostId));
-      const response = await fetch(`${BASE_URL}/feed?${q.toString()}`);
-      if (!response.ok) throw new Error("Failed to fetch feed");
+      const response = await request(`${BASE_URL}/feed?${q.toString()}`);
+      if (!response.ok) return [];
       const data = await response.json();
-      if (!Array.isArray(data)) return page === 1 ? feedPosts : [];
-      if (data.length === 0 && page === 1) return feedPosts;
+      if (!Array.isArray(data)) return [];
       return data.map(mapServerPostToFeedPost);
     } catch (e) {
-      console.warn("Backend feed fetch failed, using fallback mock", e);
-      return page === 1 ? feedPosts : [];
+      console.warn("Backend feed fetch failed", e);
+      return [];
     }
   },
 
@@ -778,7 +720,7 @@ export const api = {
       const q = new URLSearchParams();
       if (placement) q.set("placement", placement);
       if (targetType) q.set("targetType", targetType);
-      const res = await fetch(`${BASE_URL}/ads${q.toString() ? `?${q.toString()}` : ""}`);
+      const res = await request(`${BASE_URL}/ads${q.toString() ? `?${q.toString()}` : ""}`);
       if (!res.ok) return [];
       const data = await res.json();
       return Array.isArray(data)
@@ -799,7 +741,7 @@ export const api = {
   getAdPricing: async (countryCode?: string) => {
     try {
       const qs = countryCode ? `?countryCode=${encodeURIComponent(countryCode)}` : "";
-      const res = await fetch(`${BASE_URL}/ads/pricing${qs}`, {
+      const res = await request(`${BASE_URL}/ads/pricing${qs}`, {
         headers: await getAuthHeaders(),
       });
       if (!res.ok) return null;
@@ -815,7 +757,7 @@ export const api = {
   getTokenWallet: async (countryCode?: string) => {
     try {
       const qs = countryCode ? `?countryCode=${encodeURIComponent(countryCode)}` : "";
-      const res = await fetch(`${BASE_URL}/payments/tokens${qs}`, {
+      const res = await request(`${BASE_URL}/payments/tokens${qs}`, {
         headers: await getAuthHeaders(),
       });
       if (!res.ok) return null;
@@ -834,7 +776,7 @@ export const api = {
     countryCode?: string;
     callback_url?: string;
   }) => {
-    const res = await fetch(`${BASE_URL}/payments/tokens/initialize`, {
+    const res = await request(`${BASE_URL}/payments/tokens/initialize`, {
       method: "POST",
       headers: await getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
@@ -849,8 +791,94 @@ export const api = {
   /**
    * Verify Paystack token top-up reference and credit user's token balance
    */
+
+  /**
+   * Load the product price from the API. Checkout must use this amount, not a total typed on the device.
+   */
+  quoteProductCharge: async (productId: string, quantity: number) => {
+    let raw: any = null;
+    try {
+      const one = await request(`${BASE_URL}/marketplace/products/${encodeURIComponent(productId)}`);
+      if (one.ok) raw = await one.json();
+    } catch (error) {
+      console.warn("Product price lookup failed", error);
+    }
+    if (!raw?.price && raw?.product) raw = raw.product;
+    if (!raw?.price) {
+      try {
+        const list = await request(`${BASE_URL}/marketplace/products`);
+        if (list.ok) {
+          const data = await list.json();
+          const rows = Array.isArray(data) ? data : data?.products;
+          raw = Array.isArray(rows) ? rows.find((item: { id?: string }) => String(item.id) === String(productId)) : null;
+        }
+      } catch (error) {
+        console.warn("Product list lookup failed", error);
+      }
+    }
+    if (!raw) return null;
+    const charge = chargeForQuantity(raw.price, raw.currency, quantity);
+    if (!charge) return null;
+    return {
+      ...charge,
+      sellerId: raw.sellerId || raw.seller_id || "",
+    };
+  },
+
+  /**
+   * Start Paystack for a product. The listed amount is sent with the product id
+   * so the server can price the charge. The order is confirmed only after verify.
+   */
+  initializeProductPayment: async (payload: {
+    email: string;
+    amount: number;
+    currency: string;
+    productId: string;
+    quantity: number;
+    fulfillment: "delivery" | "pickup";
+    callbackUrl?: string;
+    metadata?: Record<string, string>;
+  }) => {
+    const res = await request(`${BASE_URL}/payments/initialize`, {
+      method: "POST",
+      headers: await getAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        email: payload.email,
+        amount: payload.amount,
+        currency: payload.currency,
+        productId: payload.productId,
+        quantity: payload.quantity,
+        fulfillment: payload.fulfillment,
+        ...(payload.callbackUrl ? { callback_url: payload.callbackUrl } : {}),
+        metadata: payload.metadata,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    const authorizationUrl = data?.data?.authorization_url || data?.authorization_url || data?.authorizationUrl;
+    const reference = data?.data?.reference || data?.reference;
+    if (!res.ok || !authorizationUrl) {
+      throw new Error(data?.error || data?.message || "Unable to start Paystack checkout");
+    }
+    return { authorizationUrl: String(authorizationUrl), reference: String(reference || "") };
+  },
+
+  verifyProductPayment: async (reference: string) => {
+    const res = await request(`${BASE_URL}/payments/verify/${encodeURIComponent(reference)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!paystackChargeIsConfirmed(data)) {
+      throw new Error(data?.message || data?.error || "Payment is not confirmed yet");
+    }
+    const rawAmount = Number(data?.data?.amount);
+    const currency = String(data?.data?.currency || "");
+    return {
+      reference: String(data?.data?.reference || reference),
+      amount: Number.isFinite(rawAmount) ? rawAmount / 100 : null,
+      currency,
+    };
+  },
+
   verifyTokenPurchase: async (reference: string) => {
-    const res = await fetch(
+    const res = await request(
       `${BASE_URL}/payments/tokens/verify/${encodeURIComponent(reference)}`,
       { headers: await getAuthHeaders() }
     );
@@ -865,9 +893,10 @@ export const api = {
    * Fetch creator's promoted campaigns & auto-charge receipts
    */
   getMyPromotions: async (userId: string) => {
+    const actor = sessionActor(userId);
     try {
-      if (!userId) return { campaigns: [], charges: [] };
-      const res = await fetch(`${BASE_URL}/ads/mine?userId=${encodeURIComponent(userId)}`, {
+      if (!actor) return { campaigns: [], charges: [] };
+      const res = await request(`${BASE_URL}/ads/mine?userId=${encodeURIComponent(actor)}`, {
         headers: await getAuthHeaders(),
       });
       if (!res.ok) return { campaigns: [], charges: [] };
@@ -915,10 +944,10 @@ export const api = {
     advertiserName?: string;
     advertiserAvatar?: string;
   }) => {
-    const res = await fetch(`${BASE_URL}/ads/promote`, {
+    const res = await request(`${BASE_URL}/ads/promote`, {
       method: "POST",
       headers: await getAuthHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, userId: sessionActor(payload.userId) }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -949,10 +978,11 @@ export const api = {
       settleNow?: boolean;
     }
   ) => {
-    const res = await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}`, {
+    const actor = sessionActor(payload.userId);
+    const res = await request(`${BASE_URL}/ads/${encodeURIComponent(adId)}`, {
       method: "PATCH",
       headers: await getAuthHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, userId: actor }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || "Failed to update promotion");
@@ -960,8 +990,10 @@ export const api = {
   },
 
   deletePromotion: async (adId: string, userId: string) => {
-    const res = await fetch(
-      `${BASE_URL}/ads/${encodeURIComponent(adId)}?userId=${encodeURIComponent(userId)}`,
+    const actor = sessionActor(userId);
+    if (!actor) throw new Error("Sign in required");
+    const res = await request(
+      `${BASE_URL}/ads/${encodeURIComponent(adId)}?userId=${encodeURIComponent(actor)}`,
       { method: "DELETE", headers: await getAuthHeaders() }
     );
     const data = await res.json().catch(() => ({}));
@@ -973,9 +1005,10 @@ export const api = {
    * Saved Paystack cards for auto-charge ad billing
    */
   getSavedCards: async (userId: string) => {
+    const actor = sessionActor(userId);
     try {
-      if (!userId) return [];
-      const res = await fetch(`${BASE_URL}/payments/cards?userId=${encodeURIComponent(userId)}`, {
+      if (!actor) return [];
+      const res = await request(`${BASE_URL}/payments/cards?userId=${encodeURIComponent(actor)}`, {
         headers: await getAuthHeaders(),
       });
       if (!res.ok) return [];
@@ -987,11 +1020,11 @@ export const api = {
   },
 
   initSaveCard: async (payload: { userId: string; email: string; countryCode: string; callbackUrl?: string }) => {
-    const res = await fetch(`${BASE_URL}/payments/cards/initialize`, {
+    const res = await request(`${BASE_URL}/payments/cards/initialize`, {
       method: "POST",
       headers: await getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
-        userId: payload.userId,
+        userId: sessionActor(payload.userId),
         email: payload.email,
         countryCode: payload.countryCode,
         ...(payload.callbackUrl ? { callback_url: payload.callbackUrl } : {}),
@@ -1005,8 +1038,10 @@ export const api = {
   },
 
   verifySavedCard: async (reference: string, userId: string, countryCode: string) => {
-    const res = await fetch(
-      `${BASE_URL}/payments/cards/verify/${encodeURIComponent(reference)}?userId=${encodeURIComponent(userId)}&countryCode=${encodeURIComponent(countryCode)}`,
+    const actor = sessionActor(userId);
+    if (!actor) throw new Error("Sign in required");
+    const res = await request(
+      `${BASE_URL}/payments/cards/verify/${encodeURIComponent(reference)}?userId=${encodeURIComponent(actor)}&countryCode=${encodeURIComponent(countryCode)}`,
       { headers: await getAuthHeaders() }
     );
     const data = await res.json().catch(() => ({}));
@@ -1017,8 +1052,10 @@ export const api = {
   },
 
   deleteSavedCard: async (cardId: string, userId: string) => {
-    const res = await fetch(
-      `${BASE_URL}/payments/cards/${encodeURIComponent(cardId)}?userId=${encodeURIComponent(userId)}`,
+    const actor = sessionActor(userId);
+    if (!actor) return false;
+    const res = await request(
+      `${BASE_URL}/payments/cards/${encodeURIComponent(cardId)}?userId=${encodeURIComponent(actor)}`,
       { method: "DELETE", headers: await getAuthHeaders() }
     );
     return res.ok;
@@ -1029,22 +1066,26 @@ export const api = {
    */
   recordAdImpression: async (adId: string, viewerId?: string) => {
     try {
-      await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}/impression`, {
+      await request(`${BASE_URL}/ads/${encodeURIComponent(adId)}/impression`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ viewerId }),
+        body: JSON.stringify({ viewerId: sessionActor(viewerId) }),
       });
-    } catch (e) {}
+    } catch (error) {
+      console.warn("Ad impression was not recorded", error);
+    }
   },
 
   recordAdView: async (adId: string, viewerId?: string) => {
     try {
-      await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}/view`, {
+      await request(`${BASE_URL}/ads/${encodeURIComponent(adId)}/view`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ viewerId }),
+        body: JSON.stringify({ viewerId: sessionActor(viewerId) }),
       });
-    } catch (e) {}
+    } catch (error) {
+      console.warn("Ad impression was not recorded", error);
+    }
   },
 
   /**
@@ -1052,12 +1093,14 @@ export const api = {
    */
   recordAdClick: async (adId: string, viewerId?: string) => {
     try {
-      await fetch(`${BASE_URL}/ads/${encodeURIComponent(adId)}/click`, {
+      await request(`${BASE_URL}/ads/${encodeURIComponent(adId)}/click`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ viewerId }),
+        body: JSON.stringify({ viewerId: sessionActor(viewerId) }),
       });
-    } catch (e) {}
+    } catch (error) {
+      console.warn("Ad impression was not recorded", error);
+    }
   },
 
   /**
@@ -1065,11 +1108,13 @@ export const api = {
    */
   getSoundsCatalog: async () => {
     try {
-      const res = await fetch(`${BASE_URL}/sounds`);
+      const res = await request(`${BASE_URL}/sounds`);
       if (res.ok) {
         return await res.json();
       }
-    } catch (e) {}
+    } catch (error) {
+      console.warn("Ad impression was not recorded", error);
+    }
     return null;
   },
 
@@ -1094,16 +1139,16 @@ export const api = {
     filterCss?: string;
   }) => {
     try {
-      const response = await fetch(`${BASE_URL}/feed`, {
+      const response = await request(`${BASE_URL}/feed`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(postData)
       });
       if (!response.ok) throw new Error("Failed to create post");
       return await response.json();
-    } catch (e) {
+    } catch (e: any) {
       console.error("Failed to create post on server", e);
-      return null;
+      throw e;
     }
   },
 
@@ -1112,7 +1157,7 @@ export const api = {
    */
   deletePost: async (postId: string) => {
     try {
-      const response = await fetch(`${BASE_URL}/feed/${encodeURIComponent(postId)}`, {
+      const response = await request(`${BASE_URL}/feed/${encodeURIComponent(postId)}`, {
         method: "DELETE",
         headers: await getAuthHeaders(),
       });
@@ -1129,7 +1174,7 @@ export const api = {
    */
   getThreadMessages: async (threadId: string) => {
     try {
-      const response = await fetch(`${BASE_URL}/messages/${encodeURIComponent(threadId)}`, {
+      const response = await request(`${BASE_URL}/messages/${encodeURIComponent(threadId)}`, {
         headers: await getAuthHeaders(),
       });
       if (!response.ok) throw new Error("Failed to fetch messages");
@@ -1163,7 +1208,7 @@ export const api = {
     meta?: { eventId?: string; serviceId?: string }
   ) => {
     try {
-      const response = await fetch(`${BASE_URL}/messages/send`, {
+      const response = await request(`${BASE_URL}/messages/send`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
@@ -1191,7 +1236,7 @@ export const api = {
    */
   getMarketplaceProducts: async () => {
     try {
-      const response = await fetch(`${BASE_URL}/marketplace/products`);
+      const response = await request(`${BASE_URL}/marketplace/products`);
       if (!response.ok) throw new Error("Failed to fetch products");
       const data = await response.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -1199,7 +1244,7 @@ export const api = {
           id: p.id,
           name: p.title || p.name || "Pet Product",
           title: p.title || p.name || "Pet Product",
-          price: typeof p.price === "number" ? `${p.currency || "$"}${p.price.toFixed(2)}` : (p.price || "$19.99"),
+          price: typeof p.price === "number" ? `${p.currency || "$"}${p.price.toFixed(2)}` : (p.price || ""),
           currency: p.currency || "$",
           rating: String(p.rating || "5.0"),
           seller: p.sellerName || p.seller || "Verified Seller",
@@ -1222,7 +1267,7 @@ export const api = {
    */
   getMarketplaceServices: async () => {
     try {
-      const response = await fetch(`${BASE_URL}/marketplace/services`);
+      const response = await request(`${BASE_URL}/marketplace/services`);
       if (!response.ok) throw new Error("Failed to fetch services");
       const data = await response.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -1230,7 +1275,7 @@ export const api = {
           id: s.id,
           name: s.title || s.name || "Pet Service",
           title: s.title || s.name || "Pet Service",
-          price: s.price || "$40/session",
+          price: s.price || "",
           rating: String(s.rating || "5.0"),
           provider: s.providerName || s.provider || "Top Rated Pro",
           providerName: s.providerName || s.provider || "Top Rated Pro",
@@ -1257,7 +1302,7 @@ export const api = {
    */
   getEvents: async () => {
     try {
-      const response = await fetch(`${BASE_URL}/events`);
+      const response = await request(`${BASE_URL}/events`);
       if (!response.ok) throw new Error("Failed to fetch events");
       const data = await response.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -1292,7 +1337,7 @@ export const api = {
    */
   toggleEventRsvp: async (eventId: string) => {
     try {
-      const response = await fetch(`${BASE_URL}/events/${eventId}/rsvp`, {
+      const response = await request(`${BASE_URL}/events/${eventId}/rsvp`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
       });
@@ -1320,7 +1365,7 @@ export const api = {
     organizerName?: string;
   }) => {
     try {
-      const response = await fetch(`${BASE_URL}/events`, {
+      const response = await request(`${BASE_URL}/events`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(data),
@@ -1345,7 +1390,7 @@ export const api = {
     sellerId?: string;
   }) => {
     try {
-      const response = await fetch(`${BASE_URL}/marketplace/products`, {
+      const response = await request(`${BASE_URL}/marketplace/products`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(data),
@@ -1371,7 +1416,7 @@ export const api = {
     location?: string;
   }) => {
     try {
-      const response = await fetch(`${BASE_URL}/marketplace/services`, {
+      const response = await request(`${BASE_URL}/marketplace/services`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(data),
@@ -1389,10 +1434,10 @@ export const api = {
    */
   registerPushToken: async (userId: string, pushToken: string) => {
     try {
-      const response = await fetch(`${BASE_URL}/notifications/register-token`, {
+      const response = await request(`${BASE_URL}/notifications/register-token`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ userId, pushToken }),
+        body: JSON.stringify({ userId: sessionActor(userId), pushToken }),
       });
       return await response.json();
     } catch (e) {
@@ -1405,7 +1450,8 @@ export const api = {
    * Request password reset OTP to email
    */
   forgotPassword: async (email: string) => {
-    const response = await fetch(`${BASE_URL}/auth/forgot-password`, {
+    const response = await request(`${BASE_URL}/auth/forgot-password`, {
+      auth: false,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email }),
@@ -1419,7 +1465,8 @@ export const api = {
    * Verify password reset OTP code
    */
   verifyOtp: async (email: string, otp: string) => {
-    const response = await fetch(`${BASE_URL}/auth/verify-otp`, {
+    const response = await request(`${BASE_URL}/auth/verify-otp`, {
+      auth: false,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, otp }),
@@ -1433,7 +1480,8 @@ export const api = {
    * Reset password with verified OTP code
    */
   resetPassword: async (email: string, otp: string, newPassword: string) => {
-    const response = await fetch(`${BASE_URL}/auth/reset-password`, {
+    const response = await request(`${BASE_URL}/auth/reset-password`, {
+      auth: false,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, otp, newPassword }),
@@ -1459,7 +1507,8 @@ export const api = {
     petAge?: string;
     petBio?: string;
   }) => {
-    const response = await fetch(`${BASE_URL}/auth/register`, {
+    const response = await request(`${BASE_URL}/auth/register`, {
+      auth: false,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(registrationData),
@@ -1472,8 +1521,32 @@ export const api = {
   /**
    * Step 2: Verify Registration OTP and Complete Account Creation
    */
+  deleteAccount: async () => {
+    const response = await request(`${BASE_URL}/auth/me`, { method: "DELETE" });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Could not delete this account.");
+    return data;
+  },
+
+  reportContent: async (payload: {
+    targetType: "post" | "comment" | "user" | "profile" | "product";
+    targetId: string;
+    targetTitle?: string;
+    reason: string;
+  }) => {
+    const response = await request(`${BASE_URL}/feed/report`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Could not send this report.");
+    return data;
+  },
+
   verifyRegistrationOtp: async (email: string, otp: string) => {
-    const response = await fetch(`${BASE_URL}/auth/verify-registration`, {
+    const response = await request(`${BASE_URL}/auth/verify-registration`, {
+      auth: false,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, otp }),
@@ -1487,7 +1560,8 @@ export const api = {
    * Resend Registration OTP
    */
   resendRegistrationOtp: async (email: string) => {
-    const response = await fetch(`${BASE_URL}/auth/resend-registration-otp`, {
+    const response = await request(`${BASE_URL}/auth/resend-registration-otp`, {
+      auth: false,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email }),
@@ -1511,7 +1585,7 @@ export const api = {
         petType: petType || "all",
         limit: "25",
       });
-      const response = await fetch(`${BASE_URL}/search?${params.toString()}`, { signal });
+      const response = await request(`${BASE_URL}/search?${params.toString()}`, { signal });
       if (!response.ok) return null;
       const data = await response.json();
       return {
@@ -1558,7 +1632,7 @@ export const api = {
           ? data.products.map((p: any) => ({
               id: p.id,
               name: p.title || p.name || "Pet Product",
-              price: typeof p.price === "number" ? `$${p.price.toFixed(2)}` : p.price || "$19.99",
+              price: typeof p.price === "number" ? `${p.currency || "$"}${p.price.toFixed(2)}` : (p.price || ""),
               rating: String(p.rating || "5.0"),
               seller: p.sellerName || p.seller || "Verified Seller",
               sellerId: p.sellerId || p.seller_id || "",
@@ -1573,7 +1647,7 @@ export const api = {
           ? data.services.map((s: any) => ({
               id: s.id,
               name: s.title || s.name || "Pet Service",
-              price: s.price || "$40/session",
+              price: s.price || "",
               rating: String(s.rating || "5.0"),
               provider: s.providerName || s.provider || "Top Rated Pro",
               providerId: s.providerId || s.provider_id || "",

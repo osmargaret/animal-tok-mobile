@@ -53,7 +53,6 @@ import ProfileSwitcherModal from "@/components/ProfileSwitcherModal.native";
 import SoundPickerModal from "@/components/SoundPickerModal.native";
 import LiveCameraModal from "@/components/LiveCameraModal";
 import GuestAuthModal from "@/components/GuestAuthModal";
-import { feedPosts } from "@/data/feedData";
 import { api, uploadMedia } from "@/services/api";
 import { SoundItem } from "@/data/soundsData";
 import {
@@ -689,6 +688,7 @@ export default function CreateScreen() {
   const [hashtags, setHashtags] = useState("#animandler #petlife");
   const [selectedPillar, setSelectedPillar] = useState("daily");
   const [isPublishing, setIsPublishing] = useState(false);
+  const publishingRef = React.useRef(false);
 
   // Modals
   const [switcherVisible, setSwitcherVisible] = useState(false);
@@ -869,6 +869,7 @@ export default function CreateScreen() {
   };
 
   const handlePublish = async () => {
+    if (publishingRef.current) return;
     if (!mediaUri) {
       Alert.alert("Missing Media", "Please record a live video/photo or select one from your gallery!");
       return;
@@ -877,35 +878,36 @@ export default function CreateScreen() {
       Alert.alert("Missing Caption", "Please write a short caption for your pet's post!");
       return;
     }
+    if (!activeProfile?.id) {
+      Alert.alert("Profile Required", "Select a pet profile before posting.");
+      return;
+    }
 
+    publishingRef.current = true;
     setIsPublishing(true);
 
     try {
       // 1. Upload media to backend / Cloudinary with 60-second safety timeout for large videos
-      let finalMediaUrl = mediaUri;
-      try {
-        const uploadPromise = uploadMedia(
-          mediaUri,
-          "animaltok/posts",
-          isVideo ? "video" : "image"
-        );
-        const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 60000));
-        const cloudinaryUrl = await Promise.race([uploadPromise, timeoutPromise]);
-        if (cloudinaryUrl) {
-          finalMediaUrl = cloudinaryUrl;
-        }
-      } catch (uploadErr) {
-        console.warn("Media upload timeout or error, using local fallback:", uploadErr);
+      let finalMediaUrl = "";
+      const uploadPromise = uploadMedia(
+        mediaUri,
+        "animaltok/posts",
+        isVideo ? "video" : "image"
+      );
+      const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 60000));
+      const cloudinaryUrl = await Promise.race([uploadPromise, timeoutPromise]);
+      if (!cloudinaryUrl || !/^https?:\/\//i.test(cloudinaryUrl)) {
+        Alert.alert("Upload failed", "The photo or video did not finish uploading. Nothing was posted.");
+        return;
       }
+      finalMediaUrl = cloudinaryUrl;
 
       // 2. Prepare post data
       const soundTitle = selectedSound ? `${selectedSound.title} - ${selectedSound.artist}` : undefined;
       const soundUrl = selectedSound ? selectedSound.previewUrl : undefined;
       const filterToApply = selectedFilterId !== "normal" ? selectedFilter : undefined;
 
-      let serverPost: any = null;
-      try {
-        serverPost = await api.createPost({
+      const serverPost = await api.createPost({
           animalId: activeProfile?.id,
           animalName: activeProfile?.name,
           animalUsername: activeProfile?.username,
@@ -925,53 +927,9 @@ export default function CreateScreen() {
           filterOpacity: filterToApply?.tintOpacity,
           filterCss: filterToApply?.css,
         });
-      } catch (e) {
-        console.warn("Failed to reach server createPost, persisting locally:", e);
-      }
-
-      // 3. Optimistic update to feed & profile posts
-      const newPostItem = {
-        id: serverPost?.id || `p_${Date.now()}`,
-        animalId: activeProfile?.id,
-        username: activeProfile?.username
-          ? `@${activeProfile.username.replace(/^@+/, '')}`
-          : (user?.username ? `@${user.username.replace(/^@+/, '')}` : "@pet"),
-        displayName: activeProfile?.name || user?.name || "Pet Parent",
-        avatar: activeProfile?.avatar || user?.avatar || "🐾",
-        time: "Just now",
-        createdAt: serverPost?.createdAt || new Date().toISOString(),
-        caption: caption.trim(),
-        hashtags: `${hashtags} #${selectedPillar}`,
-        videoUrl: isVideo ? finalMediaUrl : "",
-        posterUrl: finalMediaUrl,
-        imageUrl: !isVideo ? finalMediaUrl : undefined,
-        audioUrl: soundUrl,
-        audioName: soundTitle ? soundTitle : undefined,
-        filterId: filterToApply?.id,
-        filterName: filterToApply?.name,
-        filterColor: filterToApply?.tintColor,
-        filterOpacity: filterToApply?.tintOpacity,
-        filterCss: filterToApply?.css,
-        likes: 0,
-        comments: 0,
-        saves: 0,
-        commentsList: [],
-      };
-
-      // Remove any prior item with same id before unshifting to the very top
-      const existingIdx = feedPosts.findIndex(p => String(p.id) === String(newPostItem.id));
-      if (existingIdx !== -1) feedPosts.splice(existingIdx, 1);
-      feedPosts.unshift(newPostItem as any);
-
-      // Persist post locally so it immediately shows in the profile grid and feed
-      try {
-        const storedPosts = await AsyncStorage.getItem("animaltok_custom_posts");
-        const list = storedPosts ? JSON.parse(storedPosts) : [];
-        const filtered = list.filter((p: any) => String(p.id) !== String(newPostItem.id));
-        filtered.unshift(newPostItem);
-        await AsyncStorage.setItem("animaltok_custom_posts", JSON.stringify(filtered));
-      } catch (e) {
-        console.warn("Failed to persist custom post:", e);
+      if (!serverPost?.id) {
+        Alert.alert("Could not publish", "The post was not saved. Nothing was added to the feed.");
+        return;
       }
 
       setSoundModalVisible(false);
@@ -981,20 +939,15 @@ export default function CreateScreen() {
       setSelectedSound(null);
       setCaption("");
 
-      // Immediately navigate back to feed and trigger auto-refresh to show new post at index 0
       router.replace({
         pathname: "/(tabs)/",
-        params: { refresh: String(Date.now()), focusPostId: String(newPostItem.id) },
+        params: { refresh: String(Date.now()), focusPostId: String(serverPost.id) },
       } as any);
     } catch (err: any) {
       console.error("Publish error:", err);
-      setSoundModalVisible(false);
-      void stopAllPreviewSounds();
-      router.replace({
-        pathname: "/(tabs)/",
-        params: { refresh: String(Date.now()) },
-      } as any);
+      Alert.alert("Could not publish", err?.message || "The post was not saved.");
     } finally {
+      publishingRef.current = false;
       setIsPublishing(false);
     }
   };

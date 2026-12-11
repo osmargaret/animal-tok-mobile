@@ -9,12 +9,13 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test": "node --experimental-strip-types --test src/utils/listedPrice.test.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",
     "@react-native-async-storage/async-storage": "1.23.1",
-    "@shopify/flash-list": "^1.7.1",
+    "@shopify/flash-list": "1.6.4",
     "@supabase/supabase-js": "^2.48.1",
     "@tanstack/react-query": "^5.83.0",
     "clsx": "^2.1.1",
@@ -27,7 +28,7 @@
     "expo-document-picker": "~12.0.2",
     "expo-font": "~12.0.10",
     "expo-haptics": "~13.0.1",
-    "expo-image": "~1.12.15",
+    "expo-image": "~1.13.0",
     "expo-image-picker": "~15.1.0",
     "expo-linking": "~6.3.1",
     "expo-notifications": "~0.28.19",
@@ -58,9 +59,11 @@
     "@babel/core": "^7.25.2",
     "@types/react": "~18.2.45",
     "autoprefixer": "^10.4.21",
+    "eslint": "^10.16.0",
     "postcss": "^8.5.6",
     "react-native-worklets-core": "^1.6.3",
     "tailwindcss": "3.3.2",
-    "typescript": "^5.8.3"
+    "typescript": "~5.3.3",
+    "typescript-eslint": "^8.75.0"
   }
 }
