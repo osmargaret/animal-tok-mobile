@@ -59,13 +59,15 @@ export default function NotificationsModal({ visible, onClose }: NotificationsMo
     if (!socket) return;
 
     const handleNewNotif = (notif: NotificationItem) => {
-      setNotifications((prev) => [notif, ...prev]);
+      setNotifications((prev) => [notif, ...prev.filter((item) => item.id !== notif.id)]);
     };
 
     socket.on("new_notification", handleNewNotif);
+    socket.on("notifications_cleared", fetchNotifs);
 
     return () => {
       socket.off("new_notification", handleNewNotif);
+      socket.off("notifications_cleared");
     };
   }, [currentUserId]);
 

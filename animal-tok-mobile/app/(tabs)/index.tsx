@@ -92,6 +92,16 @@ export default function FeedScreen() {
     setFeedVersion((v) => v + 1);
   }, [feedQuery.data, focusPostId]);
 
+  useEffect(() => {
+    if (!user?.id) {
+      setHasUnreadNotification(false);
+      return;
+    }
+    api.getNotifications(user.id).then((items) => {
+      setHasUnreadNotification(items.some((item: any) => !item.read));
+    });
+  }, [user?.id]);
+
   const loadMorePosts = async () => {
     if (isLoadingMore || !hasMore) return;
     setIsLoadingMore(true);
@@ -190,6 +200,9 @@ export default function FeedScreen() {
       socket.on("new_notification", () => {
         setHasUnreadNotification(true);
       });
+      socket.on("notifications_cleared", () => {
+        setHasUnreadNotification(false);
+      });
 
       socket.on("new_message_alert", () => {
         setHasUnreadMessage(true);
@@ -205,6 +218,7 @@ export default function FeedScreen() {
         socket.off("ad_updated");
         socket.off("ad_deleted");
         socket.off("new_notification");
+        socket.off("notifications_cleared");
         socket.off("new_message_alert");
       }
     };
