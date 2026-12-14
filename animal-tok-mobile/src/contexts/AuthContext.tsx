@@ -212,10 +212,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }
 
     if (data.user) {
+      const rawUsername = String(data.user.username || data.user.name || "user").trim();
       const loggedUser: MockUser = {
         id: data.user.id,
         name: data.user.name,
-        username: data.user.username.startsWith("@") ? data.user.username : `@${data.user.username}`,
+        username: rawUsername.startsWith("@") ? rawUsername : `@${rawUsername.replace(/\s+/g, "").toLowerCase()}`,
         email: data.user.email || email,
         avatar: data.user.avatar || (data.user.role === "vet" ? "🩺" : "🐾"),
         token: data.token,
@@ -300,11 +301,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       await AsyncStorage.removeItem("animaltok_custom_services").catch(() => {});
       await AsyncStorage.removeItem("animaltok_custom_events").catch(() => {});
 
+      const rawUsername = String(data.user.username || data.user.name || "user").trim();
       const newUser: MockUser = {
         id: data.user.id,
         name: data.user.name,
         email: data.user.email,
-        username: data.user.username.startsWith("@") ? data.user.username : `@${data.user.username}`,
+        username: rawUsername.startsWith("@") ? rawUsername : `@${rawUsername.replace(/\s+/g, "").toLowerCase()}`,
         avatar: data.user.avatar || (accountType === "vet" ? "🩺" : "🐾"),
         token: data.token,
         accountType: data.user.accountType || accountType,
@@ -349,11 +351,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       await AsyncStorage.removeItem("animaltok_custom_services").catch(() => {});
       await AsyncStorage.removeItem("animaltok_custom_events").catch(() => {});
 
+      const rawUsername = String(data.user.username || data.user.name || "user").trim();
       const newUser: MockUser = {
         id: data.user.id,
         name: data.user.name,
         email: data.user.email,
-        username: data.user.username.startsWith("@") ? data.user.username : `@${data.user.username}`,
+        username: rawUsername.startsWith("@") ? rawUsername : `@${rawUsername.replace(/\s+/g, "").toLowerCase()}`,
         avatar: data.user.avatar || (data.user.accountType === "vet" ? "🩺" : "🐾"),
         token: data.token,
         accountType: data.user.accountType || "handler",

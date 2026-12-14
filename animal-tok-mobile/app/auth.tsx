@@ -280,7 +280,7 @@ export default function AuthScreen() {
               <Lock size={16} color="#64748b" />
               <TextInput
                 style={styles.input}
-                placeholder="Password (min 6 characters)"
+                placeholder={mode === "signup" ? "Password (min 8 characters)" : "Password"}
                 placeholderTextColor="#64748b"
                 secureTextEntry
                 value={password}
