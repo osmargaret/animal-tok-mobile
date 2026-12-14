@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, type ReactNode } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { getBaseUrl, setAuthToken } from "@/services/api";
+import { api, getBaseUrl, setAuthToken, setUnauthorizedHandler } from "@/services/api";
+import { readSessionToken } from "@/services/session";
 import { Alert } from "react-native";
 
 export interface MockUser {
@@ -75,31 +76,25 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    // Load persisted active profile, pets, and user from AsyncStorage
-    AsyncStorage.getItem("animaltok_custom_posts").then((storedPosts) => {
-      if (storedPosts) {
-        try {
-          const list = JSON.parse(storedPosts);
-          if (Array.isArray(list)) {
-            const { feedPosts } = require("@/data/feedData");
-            list.forEach((p: any) => {
-              if (!feedPosts.some((existing: any) => existing.id === p.id)) {
-                feedPosts.unshift(p);
-              }
-            });
-          }
-        } catch (e) {}
-      }
-    }).catch(() => {});
+    setUnauthorizedHandler(() => {
+      void logout();
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
 
+  useEffect(() => {
     Promise.all([
       AsyncStorage.getItem(ACTIVE_PROFILE_KEY),
       AsyncStorage.getItem(PETS_KEY),
       AsyncStorage.getItem("animaltok_user"),
-    ]).then(([storedProfile, storedPets, storedUser]) => {
+    ]).then(async ([storedProfile, storedPets, storedUser]) => {
       if (storedUser) {
         try {
           const parsedUser = JSON.parse(storedUser);
+          const legacyToken = parsedUser.token ? String(parsedUser.token) : null;
+          if (parsedUser.token) {
+            delete parsedUser.token;
+          }
           if (parsedUser.avatar && (
             parsedUser.avatar.includes("images.unsplash.com") ||
             parsedUser.avatar.includes("534528741775") ||
@@ -108,8 +103,28 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             parsedUser.avatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(parsedUser.name || "User")}&background=027A69&color=fff&size=200&bold=true`;
             AsyncStorage.setItem("animaltok_user", JSON.stringify(parsedUser)).catch(() => {});
           }
+          const sessionToken = legacyToken || await readSessionToken();
+          if (sessionToken) setAuthToken(sessionToken, parsedUser.id);
           setUser(parsedUser);
-          setAuthToken(parsedUser.token || null);
+          const me = sessionToken ? await api.getMe() : null;
+          if (me) {
+            const refreshed = {
+              ...parsedUser,
+              name: me.name || parsedUser.name,
+              email: me.email || parsedUser.email,
+              username: me.username
+                ? (String(me.username).startsWith("@") ? me.username : `@${me.username}`)
+                : parsedUser.username,
+              avatar: me.avatar || parsedUser.avatar,
+              accountType: me.accountType || parsedUser.accountType,
+              role: me.role || parsedUser.role,
+              clinicName: me.clinicName || parsedUser.clinicName,
+              specialization: me.specialization || parsedUser.specialization,
+            };
+            delete (refreshed as { token?: string }).token;
+            setUser(refreshed);
+            AsyncStorage.setItem("animaltok_user", JSON.stringify(refreshed)).catch(() => {});
+          }
           if (storedProfile) {
             try {
               const parsedProfile = JSON.parse(storedProfile);
@@ -153,6 +168,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           }
         } catch (e) {}
       }
+    }).catch((error) => {
+      console.warn("Could not restore the saved app session", error);
     }).finally(() => setIsLoading(false));
   }, []);
 
@@ -207,9 +224,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         clinicName: data.user.clinicName,
         specialization: data.user.specialization,
       };
-      setAuthToken(loggedUser.token || null);
-      setUser(loggedUser);
-      await AsyncStorage.setItem("animaltok_user", JSON.stringify(loggedUser));
+      const { token: sessionToken, ...storedUser } = loggedUser;
+      setAuthToken(sessionToken || null, loggedUser.id);
+      setUser(storedUser);
+      await AsyncStorage.setItem("animaltok_user", JSON.stringify(storedUser));
       persistProfile({
         id: loggedUser.id,
         name: loggedUser.name,
@@ -255,8 +273,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   ) => {
     const hasLetter = /[a-zA-Z]/.test(password || "");
     const hasNumber = /[0-9]/.test(password || "");
-    if (!password || password.length < 6 || !hasLetter || !hasNumber) {
-      throw new Error("Password must be at least 6 characters long and contain both letters and numbers.");
+    if (!password || password.length < 8 || !hasLetter || !hasNumber) {
+      throw new Error("Password must be at least 8 characters long and contain both letters and numbers.");
     }
 
     const res = await fetch(`${getBaseUrl()}/auth/register`, {
@@ -294,9 +312,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         clinicName: data.user.clinicName || clinicName,
         specialization: data.user.specialization || specialization,
       };
-      setAuthToken(newUser.token || null);
-      setUser(newUser);
-      await AsyncStorage.setItem("animaltok_user", JSON.stringify(newUser));
+      const { token: sessionToken, ...storedUser } = newUser;
+      setAuthToken(sessionToken || null, newUser.id);
+      setUser(storedUser);
+      await AsyncStorage.setItem("animaltok_user", JSON.stringify(storedUser));
       persistProfile({
         id: newUser.id,
         name: newUser.name,
@@ -342,9 +361,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         clinicName: data.user.clinicName,
         specialization: data.user.specialization,
       };
-      setAuthToken(newUser.token || null);
-      setUser(newUser);
-      await AsyncStorage.setItem("animaltok_user", JSON.stringify(newUser));
+      const { token: sessionToken, ...storedUser } = newUser;
+      setAuthToken(sessionToken || null, newUser.id);
+      setUser(storedUser);
+      await AsyncStorage.setItem("animaltok_user", JSON.stringify(storedUser));
       persistProfile({
         id: newUser.id,
         name: newUser.name,
@@ -374,16 +394,23 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const updateAccountType = async (type: "regular" | "business" | "vet" | "handler") => {
-    if (user) {
-      const updatedUser = { ...user, accountType: type };
-      setUser(updatedUser);
-      await AsyncStorage.setItem("animaltok_user", JSON.stringify(updatedUser)).catch(() => {});
-    }
+    if (!user) return;
+    const serverUser = await api.updateMe({ accountType: type });
+    if (!serverUser) return;
+    const updatedUser: MockUser = {
+      ...user,
+      accountType: serverUser.accountType || user.accountType,
+      role: serverUser.role || user.role,
+    };
+    delete updatedUser.token;
+    setUser(updatedUser);
+    await AsyncStorage.setItem("animaltok_user", JSON.stringify(updatedUser)).catch(() => {});
   };
 
   const updateUser = async (updatedData: Partial<MockUser>) => {
     if (!user) return;
-    const mergedUser = { ...user, ...updatedData };
+    const mergedUser: MockUser = { ...user, ...updatedData };
+    delete mergedUser.token;
     setUser(mergedUser);
     await AsyncStorage.setItem("animaltok_user", JSON.stringify(mergedUser)).catch(() => {});
 

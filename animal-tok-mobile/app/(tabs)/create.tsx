@@ -56,10 +56,16 @@ import GuestAuthModal from "@/components/GuestAuthModal";
 import { api, uploadMedia } from "@/services/api";
 import { SoundItem } from "@/data/soundsData";
 import {
+  claimActiveMediaOwner,
   isAppForeground,
+  pauseVideoSafely,
+  registerVideoPlayer,
+  stopAllMediaPlayback,
   stopAllPreviewSounds,
   subscribeAppForeground,
+  unregisterVideoPlayer,
 } from "@/utils/audioSession";
+import { getVideoThumbnailUrl } from "@/utils/mediaThumbnail";
 
 export interface VideoFilter {
   id: string;
@@ -211,16 +217,30 @@ function NativeVideoPreview({
   });
 
   useEffect(() => {
+    if (!player || !isReady) return;
+    registerVideoPlayer("create_preview", player);
+    return () => {
+      pauseVideoSafely(player);
+      unregisterVideoPlayer("create_preview", player);
+    };
+  }, [player, isReady]);
+
+  useEffect(() => {
     if (player && isReady) {
       try {
         if (isActive) {
+          claimActiveMediaOwner("create_preview");
+          player.muted = isMuted;
           player.play();
         } else {
-          player.pause();
+          pauseVideoSafely(player);
         }
       } catch (e) {}
     }
-  }, [player, isReady, isActive]);
+    return () => {
+      if (player) pauseVideoSafely(player);
+    };
+  }, [player, isReady, isActive, isMuted]);
 
   useEffect(() => {
     if (player && isReady) {
@@ -791,7 +811,7 @@ export default function CreateScreen() {
       return () => {
         setIsScreenFocused(false);
         setSoundModalVisible(false);
-        void stopAllPreviewSounds();
+        void stopAllMediaPlayback();
         if (bgAudioRef.current) {
           try {
             bgAudioRef.current.pause();
@@ -827,7 +847,7 @@ export default function CreateScreen() {
   };
 
   const handleDeleteMedia = () => {
-    void stopAllPreviewSounds();
+    void stopAllMediaPlayback();
     setSoundModalVisible(false);
     setMediaUri(null);
     setIsVideo(false);
@@ -907,6 +927,7 @@ export default function CreateScreen() {
       const soundUrl = selectedSound ? selectedSound.previewUrl : undefined;
       const filterToApply = selectedFilterId !== "normal" ? selectedFilter : undefined;
 
+      const videoThumbUrl = isVideo ? getVideoThumbnailUrl(finalMediaUrl) : "";
       const serverPost = await api.createPost({
           animalId: activeProfile?.id,
           animalName: activeProfile?.name,
@@ -914,7 +935,7 @@ export default function CreateScreen() {
           animalAvatar: activeProfile?.avatar,
           caption: caption.trim(),
           videoUrl: isVideo ? finalMediaUrl : undefined,
-          imageUrl: !isVideo ? finalMediaUrl : undefined,
+          imageUrl: isVideo ? (videoThumbUrl || undefined) : finalMediaUrl,
           tags: [
             ...hashtags.split(" ").filter((t) => t.trim().length > 0),
             `#${selectedPillar}`,
@@ -933,7 +954,7 @@ export default function CreateScreen() {
       }
 
       setSoundModalVisible(false);
-      await stopAllPreviewSounds();
+      await stopAllMediaPlayback();
       if (bgAudioRef.current) { bgAudioRef.current.pause(); bgAudioRef.current = null; }
       setMediaUri(null);
       setSelectedSound(null);

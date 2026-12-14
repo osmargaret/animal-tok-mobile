@@ -5,6 +5,7 @@ import { formatRelativeTime } from "@/utils/timeAgo";
 import { type FeedPost } from "@/data/feedData";
 import { readSessionToken, saveSessionToken } from "@/services/session";
 import { chargeForQuantity, paystackChargeIsConfirmed } from "@/utils/listedPrice";
+import { getVideoThumbnailUrl } from "@/utils/mediaThumbnail";
 
 export function getBaseUrl(): string {
   let url = process.env.EXPO_PUBLIC_API_URL || "https://animal-tok-backend.onrender.com/api";
@@ -38,6 +39,9 @@ let globalSocket: Socket | null = null;
 let cachedAuthToken: string | null = null;
 let cachedUserId: string | null = null;
 let socketToken: string | null = null;
+let activeUserRoomId: string | null = null;
+let activeProfileRoomId: string | null = null;
+const activeThreadRooms = new Set<string>();
 let onUnauthorized: (() => void) | null = null;
 let unauthorizedInFlight = false;
 
@@ -45,11 +49,36 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
   onUnauthorized = handler;
 }
 
+function syncJoinedRooms() {
+  if (!globalSocket?.connected) return;
+  const uid = activeUserRoomId || cachedUserId;
+  if (uid) globalSocket.emit("join_user", uid);
+  if (activeProfileRoomId) globalSocket.emit("join_profile", activeProfileRoomId);
+  activeThreadRooms.forEach((tid) => {
+    if (tid) globalSocket?.emit("join_thread", tid);
+  });
+}
+
 export function setAuthToken(token?: string | null, userId?: string | null) {
   cachedAuthToken = token ? String(token).trim() : null;
   if (!cachedAuthToken) cachedUserId = null;
-  else if (userId) cachedUserId = String(userId);
+  else if (userId) {
+    cachedUserId = String(userId);
+    activeUserRoomId = cachedUserId;
+  }
   void saveSessionToken(cachedAuthToken);
+
+  if (globalSocket && socketToken !== cachedAuthToken) {
+    socketToken = cachedAuthToken;
+    globalSocket.auth = cachedAuthToken ? { token: cachedAuthToken } : {};
+    if (globalSocket.connected) {
+      globalSocket.disconnect().connect();
+    } else {
+      globalSocket.connect();
+    }
+  } else if (globalSocket?.connected) {
+    syncJoinedRooms();
+  }
 }
 
 export function getSessionUserId(): string | null {
@@ -284,6 +313,10 @@ export interface ExploreSearchResponse {
 }
 
 function mapServerPostToFeedPost(p: any): FeedPost {
+  const normalizedVideoUrl = normalizeMediaUrl(p.videoUrl) || "";
+  const normalizedImageUrl = normalizeMediaUrl(p.imageUrl) || "";
+  const derivedPoster = getVideoThumbnailUrl(normalizedVideoUrl, normalizedImageUrl);
+
   return {
     id: p.id,
     animalId: p.animalId || p.animal_id,
@@ -296,11 +329,13 @@ function mapServerPostToFeedPost(p: any): FeedPost {
     hashtags: Array.isArray(p.tags)
       ? p.tags.map((t: string) => `#${String(t).replace(/^#/, "")}`).join(" ")
       : p.tags || "#Animandler",
-    videoUrl: normalizeMediaUrl(p.videoUrl) || "",
+    videoUrl: normalizedVideoUrl,
     posterUrl:
-      normalizeMediaUrl(p.imageUrl || p.videoUrl) ||
-      "https://images.unsplash.com/photo-1587300003388-59208cc962cb?w=400&h=700&fit=crop",
-    imageUrl: normalizeMediaUrl(p.imageUrl) || "",
+      derivedPoster ||
+      normalizedImageUrl ||
+      normalizedVideoUrl ||
+      "",
+    imageUrl: normalizedImageUrl || derivedPoster || "",
     audioUrl: normalizeMediaUrl(p.audioUrl) || p.audioUrl,
     audioName: p.audioName,
     likes: p.likesCount || 0,
@@ -334,37 +369,81 @@ function mapServerPostToFeedPost(p: any): FeedPost {
 
 export const api = {
   /**
-   * Connect to the real-time websocket
+   * Connect to the persistent real-time websocket and keep rooms synced across reconnects/token hydration
    */
   connectSocket: (profileRoomId?: string) => {
-    const activeToken = cachedAuthToken;
-    if (globalSocket && socketToken !== activeToken) {
-      globalSocket.disconnect();
-      globalSocket = null;
+    const cleanRoomId = profileRoomId ? String(profileRoomId).trim() : "";
+    if (cleanRoomId) {
+      if (cleanRoomId.startsWith("u_") || cleanRoomId === cachedUserId) {
+        activeUserRoomId = cleanRoomId;
+      } else {
+        activeProfileRoomId = cleanRoomId;
+      }
     }
+
+    const activeToken = cachedAuthToken;
 
     if (!globalSocket) {
       socketToken = activeToken;
       globalSocket = io(getSocketUrl(), {
         transports: ["websocket", "polling"],
         reconnection: true,
-        reconnectionAttempts: 20,
+        reconnectionAttempts: Infinity,
         reconnectionDelay: 1000,
-        auth: activeToken ? { token: activeToken } : undefined,
+        reconnectionDelayMax: 5000,
+        auth: activeToken ? { token: activeToken } : {},
       });
 
       globalSocket.on("connect", () => {
         console.log("Connected to real-time socket server:", globalSocket?.id);
+        syncJoinedRooms();
+      });
+    } else if (socketToken !== activeToken) {
+      socketToken = activeToken;
+      globalSocket.auth = activeToken ? { token: activeToken } : {};
+      if (globalSocket.connected) {
+        globalSocket.disconnect().connect();
+      } else {
+        globalSocket.connect();
+      }
+    }
+
+    if (!activeToken) {
+      void getAuthToken().then((tok) => {
+        if (tok && globalSocket && socketToken !== tok) {
+          socketToken = tok;
+          globalSocket.auth = { token: tok };
+          if (globalSocket.connected) {
+            globalSocket.disconnect().connect();
+          } else {
+            globalSocket.connect();
+          }
+        }
       });
     }
 
-    const join = () => {
-      if (cachedUserId) globalSocket?.emit("join_user", cachedUserId);
-      if (profileRoomId) globalSocket?.emit("join_profile", profileRoomId);
-    };
-    if (globalSocket.connected) join();
-    else globalSocket.once("connect", join);
+    syncJoinedRooms();
     return globalSocket;
+  },
+
+  joinThreadRoom: (threadId: string) => {
+    const cleanId = String(threadId || "").trim();
+    if (!cleanId) return null;
+    activeThreadRooms.add(cleanId);
+    const sock = api.connectSocket();
+    if (sock?.connected) {
+      sock.emit("join_thread", cleanId);
+    }
+    return sock;
+  },
+
+  leaveThreadRoom: (threadId: string) => {
+    const cleanId = String(threadId || "").trim();
+    if (!cleanId) return;
+    activeThreadRooms.delete(cleanId);
+    if (globalSocket?.connected) {
+      globalSocket.emit("leave_thread", cleanId);
+    }
   },
 
   getSocket: () => globalSocket,
@@ -373,10 +452,14 @@ export const api = {
    * Disconnect from the websocket
    */
   disconnectSocket: () => {
+    activeUserRoomId = null;
+    activeProfileRoomId = null;
+    activeThreadRooms.clear();
     if (globalSocket) {
       globalSocket.disconnect();
       globalSocket = null;
     }
+    socketToken = null;
   },
 
   /**

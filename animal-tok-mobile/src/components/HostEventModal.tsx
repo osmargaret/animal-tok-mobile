@@ -84,12 +84,21 @@ export default function HostEventModal({ visible, onClose, onEventCreated }: Hos
       return Alert.alert("Missing Location", "Please provide a location or address.");
     }
 
+    if (!user?.id) {
+      setLoading(false);
+      return Alert.alert("Sign in required", "Sign in before hosting an event.");
+    }
+
     setLoading(true);
     try {
-      let finalImageUrl = imageUri;
-      if (imageUri && (imageUri.startsWith("file:") || imageUri.startsWith("content:"))) {
+      let finalImageUrl = imageUri && imageUri.startsWith("http") ? imageUri : "";
+      if (imageUri && (imageUri.startsWith("file:") || imageUri.startsWith("content:") || imageUri.startsWith("data:"))) {
         const uploaded = await uploadMedia(imageUri, "animaltok/events");
-        if (uploaded) finalImageUrl = uploaded;
+        if (!uploaded) {
+          setLoading(false);
+          return Alert.alert("Upload failed", "The event image was not uploaded. The event was not created.");
+        }
+        finalImageUrl = uploaded;
       }
 
       const categoryLabel = CATEGORIES.find((c) => c.id === category)?.label || "Meetup";
@@ -107,8 +116,8 @@ export default function HostEventModal({ visible, onClose, onEventCreated }: Hos
         category: categoryLabel.replace(/^[^\w]+/, "").trim(),
         petType,
         description: description.trim() || `Join us for ${title}! All friendly pets welcome.`,
-        image: finalImageUrl || "https://images.unsplash.com/photo-1548767797-d8c844163c4c?w=600&fit=crop",
-        organizerId: activeProfile?.id || user?.id || "u_1",
+        image: finalImageUrl,
+        organizerId: user?.id,
         organizerName: activeProfile?.name || user?.name || "Community Host",
         isPaid: Boolean(isPaid && cleanPrice > 0),
         ticketPrice: formattedPrice,
@@ -117,21 +126,17 @@ export default function HostEventModal({ visible, onClose, onEventCreated }: Hos
       };
 
       const created = await api.createEvent(payload);
-      const finalEvent = created || { id: `evt_${Date.now()}`, ...payload };
-      try {
-        const stored = await AsyncStorage.getItem("animaltok_custom_events");
-        const list = stored ? JSON.parse(stored) : [];
-        list.unshift(finalEvent);
-        await AsyncStorage.setItem("animaltok_custom_events", JSON.stringify(list));
-      } catch (e) {
-        console.warn("Failed to persist custom event:", e);
+      if (!created?.id) {
+        setLoading(false);
+        Alert.alert("Could not create event", "The event was not saved. Nothing was published.");
+        return;
       }
 
       Alert.alert(
-        "Event Created! 🎉",
+        "Event created",
         `"${title}" has been published to the Events Hub.`
       );
-      if (onEventCreated) onEventCreated(finalEvent);
+      if (onEventCreated) onEventCreated(created);
       onClose();
 
       // Reset fields

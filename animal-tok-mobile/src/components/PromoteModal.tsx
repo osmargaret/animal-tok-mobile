@@ -57,7 +57,12 @@ import {
   getAdActionsForTarget,
   parseLocationPreference,
 } from "@/utils/adBilling";
-import { isAppForeground, subscribeAppForeground } from "@/utils/audioSession";
+import {
+  isAppForeground,
+  pauseVideoSafely,
+  subscribeAppForeground,
+} from "@/utils/audioSession";
+import MediaThumbnail from "@/components/MediaThumbnail";
 
 interface PromoteModalProps {
   visible: boolean;
@@ -86,9 +91,12 @@ function ModalAdVideoPreview({ uri, visible }: { uri: string; visible: boolean }
       if (visible && appActive) {
         player.play();
       } else {
-        player.pause();
+        pauseVideoSafely(player);
       }
     } catch {}
+    return () => {
+      pauseVideoSafely(player);
+    };
   }, [player, visible, appActive]);
 
   if (Platform.OS === "web") {
@@ -438,40 +446,11 @@ export default function PromoteModal({
     });
   };
 
-  const handleStartAddTokens = async (tokensToBuy?: number) => {
-    const qty = Math.max(10, Math.round(tokensToBuy ?? selectedTopUpTokens));
-    if (!user?.id) {
-      Alert.alert("Sign In Required", "Please sign in to add Boost Tokens.");
-      return;
-    }
-    const resolvedEmail = String(topUpEmail || user?.email || "").trim();
-    if (!resolvedEmail || !resolvedEmail.includes("@")) {
-      setShowAddTokenBox(true);
-      Alert.alert("Email Required", "Enter your email address for payment receipts.");
-      return;
-    }
-
-    setTokenBusy(true);
-    try {
-      const callbackUrl = ExpoLinking.createURL("token-return", {
-        queryParams: { targetId: item.targetId },
-      });
-      const initRes = await api.initializeTokenPurchase({
-        tokens: qty,
-        email: resolvedEmail,
-        countryCode,
-        callback_url: callbackUrl,
-      });
-
-      const ref = String(initRes.reference || "");
-      setPendingTokenRef(ref);
-      pendingRefForAppState.current = ref;
-      await Linking.openURL(initRes.authorization_url);
-    } catch (e: any) {
-      Alert.alert("Paystack Error", e.message || "Could not open Paystack checkout.");
-    } finally {
-      setTokenBusy(false);
-    }
+  const handleStartAddTokens = async (_tokensToBuy?: number) => {
+    Alert.alert(
+      "Not available in the app",
+      "Boost Token packs are not sold here. You can still pay for physical products with Paystack."
+    );
   };
 
   const handleToggleAddTokenPanel = () => {
@@ -613,14 +592,11 @@ export default function PromoteModal({
               {isVideoPost && item.videoUrl ? (
                 <ModalAdVideoPreview uri={item.videoUrl} visible={visible} />
               ) : (
-                <Image
-                  source={{
-                    uri:
-                      item.image ||
-                      "https://images.unsplash.com/photo-1583337130417-3346a1be7dee?w=400&fit=crop",
-                  }}
+                <MediaThumbnail
+                  videoUrl={item.videoUrl}
+                  imageUrl={item.image}
                   style={styles.previewThumb}
-                  resizeMode="cover"
+                  fallbackUri="https://images.unsplash.com/photo-1583337130417-3346a1be7dee?w=400&fit=crop"
                 />
               )}
               {isVideoPost && (
@@ -899,14 +875,9 @@ export default function PromoteModal({
                   </Text>
                 </View>
               </View>
-              <TouchableOpacity
-                style={styles.addTokenTopBtn}
-                onPress={handleToggleAddTokenPanel}
-                activeOpacity={0.85}
-              >
-                <Plus size={14} color="#ffffff" />
-                <Text style={styles.addTokenTopBtnText}>Add Token</Text>
-              </TouchableOpacity>
+              <View style={styles.addTokenTopBtn}>
+                <Text style={styles.addTokenTopBtnText}>Packs not sold in app</Text>
+              </View>
             </View>
 
             <View style={styles.tokenMetaGrid}>
@@ -960,7 +931,7 @@ export default function PromoteModal({
             {!hasEnoughTokens && (
               <Text style={styles.shortfallHint}>
                 Need {missingTokens.toLocaleString()} more token
-                {missingTokens === 1 ? "" : "s"} — tap below to pay on Paystack (Card, Bank Transfer, USSD & more).
+                {missingTokens === 1 ? "" : "s"}. Token packs are not sold in the app.
               </Text>
             )}
           </View>

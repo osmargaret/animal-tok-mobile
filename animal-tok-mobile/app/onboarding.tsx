@@ -88,53 +88,66 @@ export default function OnboardingScreen() {
 
     setUploading(true);
 
-    let finalCover: string = coverUri || "https://images.unsplash.com/photo-1548199973-03cce0bbc87b?w=800&auto=format&fit=crop&q=80";
-    let finalAvatar: string = avatarUri || selectedType;
+    let finalCover = coverUri || "";
+    let finalAvatar = avatarUri || selectedType;
 
     try {
       if (coverUri && (coverUri.startsWith("file:") || coverUri.startsWith("data:"))) {
         const uploadedCover = await uploadMedia(coverUri, "animaltok/covers", "image");
-        if (uploadedCover) finalCover = uploadedCover;
+        if (!uploadedCover) {
+          Alert.alert("Upload failed", "The cover photo was not uploaded. The pet was not saved.");
+          setUploading(false);
+          return;
+        }
+        finalCover = uploadedCover;
       }
       if (avatarUri && (avatarUri.startsWith("file:") || avatarUri.startsWith("data:"))) {
         const uploadedAvatar = await uploadMedia(avatarUri, "animaltok/avatars", "image");
-        if (uploadedAvatar) finalAvatar = uploadedAvatar;
+        if (!uploadedAvatar) {
+          Alert.alert("Upload failed", "The profile photo was not uploaded. The pet was not saved.");
+          setUploading(false);
+          return;
+        }
+        finalAvatar = uploadedAvatar;
       }
     } catch (err) {
-      console.warn("Media upload error, using local fallback:", err);
+      Alert.alert("Upload failed", "The pet photos were not uploaded. The pet was not saved.");
+      setUploading(false);
+      return;
+    }
+
+    if (!user?.id) {
+      Alert.alert("Sign in required", "Sign in before adding a pet.");
+      setUploading(false);
+      return;
     }
 
     const cleanName = petName.trim();
     const cleanUsername = `@${cleanName.toLowerCase().replace(/\s+/g, ".")}.pet`;
-    const petId = `pet_${Date.now()}`;
 
     const newPetData = {
-      id: petId,
       name: cleanName,
       username: cleanUsername,
       avatar: finalAvatar || selectedType,
-      coverImage: finalCover || "https://images.unsplash.com/photo-1548199973-03cce0bbc87b?w=800&auto=format&fit=crop&q=80",
-      photos: (finalAvatar && finalAvatar.startsWith("http")) 
-        ? [finalAvatar] 
-        : [finalCover || "https://images.unsplash.com/photo-1548199973-03cce0bbc87b?w=500&auto=format&fit=crop&q=80"],
+      coverImage: finalCover,
+      photos: finalAvatar && finalAvatar.startsWith("http") ? [finalAvatar] : finalCover ? [finalCover] : [],
       type: "animal" as const,
       breed: breed.trim(),
       age: age.trim() || "1 yr",
-      bio: bio.trim() || `Living my best pet life 🐾`,
-      handlerId: user?.id || "u_1",
-      handlerName: user?.name || "Handler",
+      bio: bio.trim() || `Living my best pet life`,
+      handlerId: user.id,
+      handlerName: user.name || "Handler",
     };
 
-    try {
-      // 1. Persist to Neon Postgres backend
-      await api.createAnimal(newPetData);
-    } catch (e) {
-      console.warn("Failed to create animal in backend:", e);
+    const created = await api.createAnimal(newPetData);
+    if (!created?.id) {
+      Alert.alert("Could not save pet", "The pet was not saved on the server.");
+      setUploading(false);
+      return;
     }
 
-    // 2. Update context state
     await updateAccountType("regular");
-    addPet(newPetData);
+    addPet({ ...newPetData, id: created.id });
 
     setUploading(false);
 

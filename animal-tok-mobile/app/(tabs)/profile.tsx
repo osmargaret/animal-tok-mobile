@@ -46,7 +46,6 @@ import {
 } from "lucide-react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/contexts/AuthContext";
-import { feedPosts, FeedPost } from "@/data/feedData";
 import { marketProducts, marketServices, ProductItem, ServiceItem } from "@/data/marketData";
 import { useRouter, useFocusEffect } from "expo-router";
 import { api } from "@/services/api";
@@ -56,6 +55,8 @@ import PromoteModal from "@/components/PromoteModal";
 import PromotionsManagerModal from "@/components/PromotionsManagerModal";
 import type { PromoteTargetItem } from "@/utils/adBilling";
 import { ModalVideoPlayer } from "@/components/ModalVideoPlayer";
+import MediaThumbnail from "@/components/MediaThumbnail";
+import { stopAllMediaPlayback } from "@/utils/audioSession";
 import { getFilterById } from "@/data/filters";
 import { getSavedPostsForProfile, toggleSavedPostForProfile } from "@/utils/savedPosts";
 import { formatRelativeTime } from "@/utils/timeAgo";
@@ -83,6 +84,7 @@ export default function ProfileScreen() {
   const [promotionsManagerVisible, setPromotionsManagerVisible] = useState(false);
   const [serviceAppointments, setServiceAppointments] = useState<any[]>([]);
   const [orderCount, setOrderCount] = useState(0);
+  const [isScreenFocused, setIsScreenFocused] = useState(true);
   const prevProfileIdRef = React.useRef<string | undefined>(activeProfile?.id);
 
   const isAnimal = activeProfile?.type === "animal";
@@ -116,31 +118,7 @@ export default function ProfileScreen() {
       setSavedPosts([]);
     }
 
-    // 1. Gather all posts (feedPosts + locally persisted custom posts)
-    let allPosts: any[] = feedPosts.map((fp) => ({
-      ...fp,
-      time: formatRelativeTime(fp.createdAt || (fp as any)?.created_at || fp.time, fp.id),
-    }));
-    try {
-      const stored = await AsyncStorage.getItem("animaltok_custom_posts");
-      if (stored) {
-        const custom = JSON.parse(stored);
-        if (Array.isArray(custom)) {
-          custom.forEach((p) => {
-            const formatted = {
-              ...p,
-              time: formatRelativeTime(p.createdAt || p.created_at || p.time, p.id),
-            };
-            const existingIdx = allPosts.findIndex((existing) => String(existing.id) === String(p.id));
-            if (existingIdx !== -1) {
-              allPosts[existingIdx] = formatted;
-            } else {
-              allPosts.unshift(formatted);
-            }
-          });
-        }
-      }
-    } catch (e) {}
+    let allPosts: any[] = [];
 
     // Also attempt fetching from server
     try {
@@ -405,20 +383,12 @@ export default function ProfileScreen() {
       try {
         // Immediate real-time UI removal
         setSelectedPost(null);
-
-        // 1. Remove from in-memory feedPosts
-        const idx = feedPosts.findIndex((p) => String(p.id) === idStr);
-        if (idx !== -1) feedPosts.splice(idx, 1);
-
-        // 2. Remove from AsyncStorage custom posts
-        const stored = await AsyncStorage.getItem("animaltok_custom_posts");
-        if (stored) {
-          const list = JSON.parse(stored);
-          const filtered = list.filter((p: any) => String(p.id) !== idStr);
-          await AsyncStorage.setItem("animaltok_custom_posts", JSON.stringify(filtered));
+        const deleted = await api.deletePost(idStr);
+        if (!deleted) {
+          Alert.alert("Could not delete", "The post is still on the server.");
+          fetchStats();
+          return;
         }
-
-        // 3. Remove from profileStats state immediately
         setProfileStats((prev: any) => {
           if (!prev) return prev;
           return {
@@ -427,10 +397,6 @@ export default function ProfileScreen() {
           };
         });
 
-        // 4. Call server API in background
-        await api.deletePost(idStr);
-
-        // 5. Trigger refresh of stats
         fetchStats();
       } catch (err) {
         console.warn("Failed to delete post:", err);
@@ -492,6 +458,7 @@ export default function ProfileScreen() {
 
   useFocusEffect(
     React.useCallback(() => {
+      setIsScreenFocused(true);
       fetchStats(false);
       loadServiceAppointments();
       // Load order count from AsyncStorage
@@ -503,8 +470,32 @@ export default function ProfileScreen() {
           setOrderCount(0);
         }
       });
+      return () => {
+        setIsScreenFocused(false);
+        void stopAllMediaPlayback();
+      };
     }, [activeProfile?.id, user?.id])
   );
+
+  const handleDeleteAccount = () => {
+    const run = async () => {
+      try {
+        await api.deleteAccount();
+        await logout();
+        router.replace("/auth");
+      } catch (error: any) {
+        Alert.alert("Could not delete account", error?.message || "Try again in a moment.");
+      }
+    };
+    Alert.alert(
+      "Delete account",
+      "This permanently removes your account, pets, and posts. This cannot be undone.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Delete", style: "destructive", onPress: () => { void run(); } },
+      ]
+    );
+  };
 
   const handleLogout = async () => {
     const doSignOut = async () => {
@@ -599,6 +590,11 @@ export default function ProfileScreen() {
   const isImgAvatar = (val?: string | null) =>
     !!val && (val.startsWith("http") || val.startsWith("data:") || val.startsWith("file:") || val.startsWith("/"));
 
+  const closeSelectedPost = () => {
+    setSelectedPost(null);
+    void stopAllMediaPlayback();
+  };
+
   const renderUniformMediaGrid = (items: any[], isSavedTab = false) => (
     <View style={styles.uniformGrid}>
       {items.map((post: any, idx: number) => {
@@ -606,8 +602,7 @@ export default function ProfileScreen() {
           post.videoUrl ||
           (post.posterUrl && post.posterUrl.match(/\.(mp4|mov|webm)$/i))
         );
-        const mediaUri =
-          post.imageUrl || post.posterUrl || post.videoUrl || (typeof post === "string" ? post : "");
+        const rawImage = post.imageUrl || (typeof post === "string" ? post : "");
 
         return (
           <TouchableOpacity
@@ -617,7 +612,12 @@ export default function ProfileScreen() {
             onPress={() => setSelectedPost(post)}
           >
             <View style={styles.uniformCardThumbWrap}>
-              <Image source={{ uri: mediaUri }} style={styles.uniformCardImg} resizeMode="cover" />
+              <MediaThumbnail
+                videoUrl={post.videoUrl}
+                imageUrl={rawImage}
+                posterUrl={post.posterUrl}
+                style={styles.uniformCardImg}
+              />
               <View style={styles.uniformCardPlayPill}>
                 <Play size={10} color="#ffffff" fill="#ffffff" />
                 <Text style={styles.uniformCardPlayText}>
@@ -668,6 +668,9 @@ export default function ProfileScreen() {
           <TouchableOpacity style={styles.signOutBtn} onPress={handleLogout} activeOpacity={0.8}>
             <LogOut size={13} color="#06b6d4" />
             <Text style={styles.signOutBtnText}>Sign Out</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.deleteAccountBtn} onPress={handleDeleteAccount} activeOpacity={0.8}>
+            <Text style={styles.deleteAccountBtnText}>Delete</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -1330,7 +1333,7 @@ export default function ProfileScreen() {
 
       {/* Fullscreen Post Detail / Viewer Modal */}
       {selectedPost && (
-        <Modal visible={true} transparent={true} animationType="fade" onRequestClose={() => setSelectedPost(null)}>
+        <Modal visible={true} transparent={true} animationType="fade" onRequestClose={closeSelectedPost}>
           <View style={styles.postModalBackdrop}>
             <View style={styles.postModalCard}>
               {/* Modal Top Bar */}
@@ -1370,7 +1373,7 @@ export default function ProfileScreen() {
                       <Trash2 size={18} color="#94a3b8" />
                     </TouchableOpacity>
                   )}
-                  <TouchableOpacity style={styles.postModalCloseBtn} onPress={() => setSelectedPost(null)}>
+                  <TouchableOpacity style={styles.postModalCloseBtn} onPress={closeSelectedPost}>
                     <X size={18} color="#ffffff" />
                   </TouchableOpacity>
                 </View>
@@ -1379,8 +1382,12 @@ export default function ProfileScreen() {
               {/* Media Container (plays video natively on mobile & web) */}
               <View style={styles.postModalMediaBox}>
                 <ModalVideoPlayer
+                  key={String(selectedPost.id)}
                   videoUrl={selectedPost.videoUrl}
                   imageUrl={selectedPost.imageUrl || selectedPost.posterUrl}
+                  audioUrl={selectedPost.audioUrl}
+                  isActive={isScreenFocused}
+                  mediaOwnerId={`profile_modal_${String(selectedPost.id)}`}
                 />
                 {((selectedPost.filterId && selectedPost.filterId !== "normal") ||
                   (selectedPost.filterColor && selectedPost.filterColor !== "transparent")) && (
@@ -1606,6 +1613,19 @@ const styles = StyleSheet.create({
   },
   signOutBtnText: {
     color: "#06b6d4",
+    fontSize: 12,
+    fontWeight: "bold",
+  },
+  deleteAccountBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: "rgba(248, 113, 113, 0.45)",
+    backgroundColor: "rgba(248, 113, 113, 0.12)",
+  },
+  deleteAccountBtnText: {
+    color: "#f87171",
     fontSize: 12,
     fontWeight: "bold",
   },

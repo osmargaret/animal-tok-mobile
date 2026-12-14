@@ -115,11 +115,21 @@ export default function EditProfileScreen() {
     try {
       if (coverImage && (coverImage.startsWith("file:") || coverImage.startsWith("data:"))) {
         const uploaded = await uploadMedia(coverImage, "animaltok/covers", "image");
-        if (uploaded) finalCover = uploaded;
+        if (!uploaded) {
+          Alert.alert("Upload failed", "The cover photo was not uploaded. Profile was not saved.");
+          setSaving(false);
+          return;
+        }
+        finalCover = uploaded;
       }
       if (avatar && (avatar.startsWith("file:") || avatar.startsWith("data:"))) {
         const uploaded = await uploadMedia(avatar, "animaltok/avatars", "image");
-        if (uploaded) finalAvatar = uploaded;
+        if (!uploaded) {
+          Alert.alert("Upload failed", "The profile photo was not uploaded. Profile was not saved.");
+          setSaving(false);
+          return;
+        }
+        finalAvatar = uploaded;
       }
     } catch (e) {
       console.warn("Upload failed, using local URI:", e);
@@ -133,7 +143,7 @@ export default function EditProfileScreen() {
       avatar: finalAvatar,
     });
 
-    if (success) {
+    if (success && success.success) {
       if (isAnimal && activeProfile) {
         switchProfile({
           ...activeProfile,

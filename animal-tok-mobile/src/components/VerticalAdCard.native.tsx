@@ -32,11 +32,15 @@ import type { FeedPost } from "@/data/feedData";
 import { api } from "@/services/api";
 import { useAuth } from "@/contexts/AuthContext";
 import {
+  claimActiveMediaOwner,
   ensureForegroundAudioMode,
   isAppForeground,
+  pauseVideoSafely,
   registerFeedSound,
+  registerVideoPlayer,
   subscribeAppForeground,
   unloadSoundSafely,
+  unregisterVideoPlayer,
 } from "@/utils/audioSession";
 
 interface VerticalAdCardProps {
@@ -63,6 +67,7 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
   }, []);
 
   const effectiveActive = isActive && appActive;
+  const mediaOwnerId = `ad_${String(post.id)}`;
 
   // Subtle breathing / Ken-Burns animation for Image Ads
   const scaleAnim = useRef(new Animated.Value(1)).current;
@@ -99,18 +104,34 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
     p.muted = isMuted;
   });
 
+  useEffect(() => {
+    if (adType !== "video" || !player) return;
+    registerVideoPlayer(mediaOwnerId, player);
+    return () => {
+      pauseVideoSafely(player);
+      unregisterVideoPlayer(mediaOwnerId, player);
+    };
+  }, [mediaOwnerId, player, adType]);
+
   // Sync Video playback with effectiveActive
   useEffect(() => {
     if (adType === "video" && player) {
       try {
         if (effectiveActive) {
+          claimActiveMediaOwner(mediaOwnerId);
+          player.muted = isMuted;
           player.play();
         } else {
-          player.pause();
+          pauseVideoSafely(player);
         }
       } catch {}
     }
-  }, [effectiveActive, player, adType]);
+    return () => {
+      if (adType === "video" && player) {
+        pauseVideoSafely(player);
+      }
+    };
+  }, [effectiveActive, player, adType, isMuted, mediaOwnerId]);
 
   // Image Ken-Burns zoom effect
   useEffect(() => {
@@ -166,7 +187,8 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
               await unloadSoundSafely(s);
               return;
             }
-            registerFeedSound(s);
+            claimActiveMediaOwner(mediaOwnerId);
+            registerFeedSound(s, mediaOwnerId);
             soundObjRef.current = s;
             await s.playAsync().catch(() => {});
             if (!isCancelled && audioTokenRef.current === myToken) {
@@ -274,7 +296,7 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
         params: {
           id: String(post.targetId),
           name: post.title || "Promoted Pet Product",
-          price: post.ctaPrice || "$19.99",
+          price: post.ctaPrice || "",
           rating: "5.0",
           seller: post.advertiserName || "Verified Seller",
           sellerId: post.ownerId || "",
@@ -290,7 +312,7 @@ export default function VerticalAdCard({ post, isActive }: VerticalAdCardProps) 
         params: {
           id: String(post.targetId),
           name: post.title || "Promoted Pet Service",
-          price: post.ctaPrice || "$45.00",
+          price: post.ctaPrice || "",
           rating: "5.0",
           provider: post.advertiserName || "Top Rated Pro",
           providerId: post.ownerId || "",

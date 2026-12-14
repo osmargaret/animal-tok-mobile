@@ -32,6 +32,7 @@ import {
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSwipeGesture } from "@/hooks/useSwipeGesture";
+import { reconcilePendingCheckouts } from "@/utils/checkout";
 
 export interface Order {
   id: string;
@@ -159,6 +160,7 @@ export default function OrdersScreen() {
   const loadOrders = async () => {
     setLoading(true);
     try {
+      await reconcilePendingCheckouts();
       const raw = await AsyncStorage.getItem("animaltok_product_orders");
       const parsed = raw ? JSON.parse(raw) : [];
       setOrders(Array.isArray(parsed) ? parsed : []);

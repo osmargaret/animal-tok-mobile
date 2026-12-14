@@ -26,6 +26,8 @@ import {
 } from "lucide-react-native";
 import { api } from "@/services/api";
 import { detectDefaultCountryCode, formatLocationSummary } from "@/utils/adBilling";
+import MediaThumbnail from "@/components/MediaThumbnail";
+import { isVideoMediaUrl } from "@/utils/mediaThumbnail";
 
 interface PromotionsManagerModalProps {
   visible: boolean;
@@ -160,7 +162,17 @@ export default function PromotionsManagerModal({
                 return (
                   <View key={ad.id} style={styles.campaignCard}>
                     <View style={styles.campaignTop}>
-                      <Image source={{ uri: ad.mediaUrl }} style={styles.campaignThumb} />
+                      <MediaThumbnail
+                        videoUrl={isVideoMediaUrl(ad.mediaUrl) ? ad.mediaUrl : undefined}
+                        imageUrl={!isVideoMediaUrl(ad.mediaUrl) ? ad.mediaUrl : undefined}
+                        posterUrl={ad.mediaUrl}
+                        fallbackUri={
+                          typeof ad.advertiserAvatar === "string" && ad.advertiserAvatar.startsWith("http")
+                            ? ad.advertiserAvatar
+                            : undefined
+                        }
+                        style={styles.campaignThumb}
+                      />
                       <View style={{ flex: 1 }}>
                         <View style={styles.badgeRow}>
                           <Text style={styles.targetBadge}>{String(ad.targetType).toUpperCase()}</Text>

@@ -25,9 +25,10 @@ import NotificationsModal from "@/components/NotificationsModal.native";
 import GuestAuthModal from "@/components/GuestAuthModal";
 import { type FeedPost } from "@/data/feedData";
 import { useAuth } from "@/contexts/AuthContext";
-import { api } from "@/services/api";
+import { api, normalizeMediaUrl } from "@/services/api";
 import { formatRelativeTime } from "@/utils/timeAgo";
-import { stopAllActiveSounds } from "@/utils/audioSession";
+import { stopAllMediaPlayback } from "@/utils/audioSession";
+import { getVideoThumbnailUrl } from "@/utils/mediaThumbnail";
 
 export default function FeedScreen() {
   const insets = useSafeAreaInsets();
@@ -135,7 +136,7 @@ export default function FeedScreen() {
       void queryClient.invalidateQueries({ queryKey: ["home-feed"] });
       return () => {
         setIsScreenFocused(false);
-        void stopAllActiveSounds();
+        void stopAllMediaPlayback();
       };
     }, [queryClient])
   );
@@ -148,7 +149,10 @@ export default function FeedScreen() {
   useEffect(() => {
     const socket = user?.id ? api.connectSocket(user.id) : api.connectSocket();
     if (socket) {
-      socket.on("post_created", (newPost: any) => {
+      const handlePostCreated = (newPost: any) => {
+        const videoUrl = normalizeMediaUrl(newPost.videoUrl) || "";
+        const rawImageUrl = normalizeMediaUrl(newPost.imageUrl) || "";
+        const derivedThumb = getVideoThumbnailUrl(videoUrl, rawImageUrl);
         const mappedPost: FeedPost = {
           id: newPost.id,
           username: newPost.animalUsername || `@${(newPost.animalName || "pet").toLowerCase().replace(/\s+/g, "")}`,
@@ -158,8 +162,9 @@ export default function FeedScreen() {
           createdAt: newPost.createdAt || newPost.created_at,
           caption: newPost.caption || "",
           hashtags: Array.isArray(newPost.tags) ? newPost.tags.map((t: string) => `#${t.replace(/^#/, "")}`).join(" ") : (newPost.tags || "#Animandler"),
-          videoUrl: newPost.videoUrl || "",
-          posterUrl: newPost.imageUrl || newPost.videoUrl || "https://images.unsplash.com/photo-1587300003388-59208cc962cb?w=400&h=700&fit=crop",
+          videoUrl,
+          posterUrl: derivedThumb || rawImageUrl || videoUrl || "",
+          imageUrl: rawImageUrl || derivedThumb || "",
           audioUrl: newPost.audioUrl,
           audioName: newPost.audioName,
           likes: newPost.likesCount || 0,
@@ -177,52 +182,48 @@ export default function FeedScreen() {
             console.warn("Feed scroll position could not be restored", error);
           }
         }
-      });
+      };
 
-      socket.on("post_deleted", ({ postId }: { postId: string }) => {
+      const handlePostRemoved = ({ postId }: { postId: string }) => {
         setDisplayPosts((prev) => prev.filter((p) => String(p.id) !== String(postId)));
         setFeedVersion((v) => v + 1);
-      });
-      socket.on("post_suspended", ({ postId }: { postId: string }) => {
-        setDisplayPosts((prev) => prev.filter((p) => String(p.id) !== String(postId)));
-        setFeedVersion((v) => v + 1);
-      });
-      socket.on("post_restored", () => {
+      };
+      const handleFeedInvalidate = () => {
         void queryClient.invalidateQueries({ queryKey: ["home-feed"] });
-      });
-      socket.on("ad_updated", () => {
-        void queryClient.invalidateQueries({ queryKey: ["home-feed"] });
-      });
-      socket.on("ad_deleted", () => {
-        void queryClient.invalidateQueries({ queryKey: ["home-feed"] });
-      });
-
-      socket.on("new_notification", () => {
+      };
+      const handleNewNotif = () => {
         setHasUnreadNotification(true);
-      });
-      socket.on("notifications_cleared", () => {
+      };
+      const handleNotifsCleared = () => {
         setHasUnreadNotification(false);
-      });
-
-      socket.on("new_message_alert", () => {
+      };
+      const handleNewMsgAlert = () => {
         setHasUnreadMessage(true);
-      });
-    }
+      };
 
-    return () => {
-      if (socket) {
-        socket.off("post_created");
-        socket.off("post_deleted");
-        socket.off("post_suspended");
-        socket.off("post_restored");
-        socket.off("ad_updated");
-        socket.off("ad_deleted");
-        socket.off("new_notification");
-        socket.off("notifications_cleared");
-        socket.off("new_message_alert");
-      }
-    };
-  }, [user?.id]);
+      socket.on("post_created", handlePostCreated);
+      socket.on("post_deleted", handlePostRemoved);
+      socket.on("post_suspended", handlePostRemoved);
+      socket.on("post_restored", handleFeedInvalidate);
+      socket.on("ad_updated", handleFeedInvalidate);
+      socket.on("ad_deleted", handleFeedInvalidate);
+      socket.on("new_notification", handleNewNotif);
+      socket.on("notifications_cleared", handleNotifsCleared);
+      socket.on("new_message_alert", handleNewMsgAlert);
+
+      return () => {
+        socket.off("post_created", handlePostCreated);
+        socket.off("post_deleted", handlePostRemoved);
+        socket.off("post_suspended", handlePostRemoved);
+        socket.off("post_restored", handleFeedInvalidate);
+        socket.off("ad_updated", handleFeedInvalidate);
+        socket.off("ad_deleted", handleFeedInvalidate);
+        socket.off("new_notification", handleNewNotif);
+        socket.off("notifications_cleared", handleNotifsCleared);
+        socket.off("new_message_alert", handleNewMsgAlert);
+      };
+    }
+  }, [user?.id, queryClient]);
 
   useEffect(() => {
     if (activeProfile?.id) {
@@ -244,7 +245,9 @@ export default function FeedScreen() {
     minimumViewTime: 0,
   }).current;
 
-  const [feedHeight, setFeedHeight] = useState(windowHeight - 62);
+  const [feedHeight, setFeedHeight] = useState(
+    windowHeight > 120 ? Math.max(300, windowHeight - 62) : 600
+  );
 
   const handleScroll = useCallback(
     (e: any) => {
@@ -262,7 +265,12 @@ export default function FeedScreen() {
   return (
     <View 
       style={styles.container}
-      onLayout={(e) => setFeedHeight(e.nativeEvent.layout.height)}
+      onLayout={(e) => {
+        const h = e.nativeEvent.layout.height;
+        if (h > 100 && Math.abs(h - feedHeight) > 2) {
+          setFeedHeight(h);
+        }
+      }}
     >
       {/* Floating Header */}
       <View style={[styles.topHeader, { top: topSafeInset + 14 }]}>

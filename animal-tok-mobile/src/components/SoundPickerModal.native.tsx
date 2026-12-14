@@ -17,6 +17,7 @@ import { Audio } from "expo-av";
 import { SUGGESTED_SOUNDS, SoundItem } from "@/data/soundsData";
 import { api } from "@/services/api";
 import {
+  claimActiveMediaOwner,
   ensureForegroundAudioMode,
   isAppForeground,
   registerPreviewSound,
@@ -141,6 +142,7 @@ export default function SoundPickerModal({
     await stopCurrentAudio();
     if (!visibleRef.current || !isMountedRef.current || !isAppForeground()) return;
 
+    claimActiveMediaOwner("sound_picker");
     const myToken = ++loadTokenRef.current;
     setLoadingAudio(true);
     setPlayingId(sound.id);
@@ -181,6 +183,7 @@ export default function SoundPickerModal({
           return;
         }
 
+        claimActiveMediaOwner("sound_picker");
         registerPreviewSound(newSound);
         soundRef.current = newSound;
         await newSound.playAsync();

@@ -8,10 +8,10 @@ import {
   TouchableOpacity,
   Dimensions,
   ActivityIndicator,
+  Alert,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { MessageCircle, Heart, ShieldCheck, MapPin, ArrowLeft, Plus, Minus } from "lucide-react-native";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { MessageCircle, Heart, ShieldCheck, MapPin, ArrowLeft, Plus, Minus, Flag } from "lucide-react-native";
 import { api, type AnimalProfileData } from "@/services/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSwipeGesture } from "@/hooks/useSwipeGesture";
@@ -26,6 +26,7 @@ export default function AnimalProfileScreen() {
   
   const [animal, setAnimal] = useState<AnimalProfileData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isFollowing, setIsFollowing] = useState(false);
   const [followLoading, setFollowLoading] = useState(false);
 
@@ -34,14 +35,19 @@ export default function AnimalProfileScreen() {
 
     const loadData = async () => {
       setLoading(true);
-      const [fetchedAnimal, followingStatus, localFollowing] = await Promise.all([
+      const [fetchedAnimal, followingStatus] = await Promise.all([
         api.getAnimalProfile(profileId),
         user ? api.checkIsFollowing(profileId, user.id) : Promise.resolve(false),
-        AsyncStorage.getItem(`following_pet_${profileId}`).then((val) => val === "true"),
       ]);
-      
-      setAnimal(fetchedAnimal);
-      setIsFollowing(followingStatus || localFollowing);
+
+      if (!fetchedAnimal) {
+        setAnimal(null);
+        setLoadError("This profile could not be loaded.");
+      } else {
+        setAnimal(fetchedAnimal);
+        setLoadError(null);
+        setIsFollowing(followingStatus);
+      }
       setLoading(false);
     };
     
@@ -58,10 +64,7 @@ export default function AnimalProfileScreen() {
     }
 
     return () => {
-      if (socket) {
-        socket.off("followers_updated");
-        socket.disconnect();
-      }
+      if (socket) socket.off("followers_updated");
     };
   }, [id, user]);
 
@@ -79,7 +82,7 @@ export default function AnimalProfileScreen() {
     const prevFollowing = isFollowing;
     const prevFollowers = typeof animal.followers === "number" ? animal.followers : ((animal as any).followersCount || 0);
     const nextFollowing = !prevFollowing;
-    
+
     setIsFollowing(nextFollowing);
     setAnimal({
       ...animal,
@@ -87,23 +90,18 @@ export default function AnimalProfileScreen() {
     });
 
     try {
-      if (nextFollowing) {
-        await AsyncStorage.setItem(`following_pet_${animal.id}`, "true");
-      } else {
-        await AsyncStorage.removeItem(`following_pet_${animal.id}`);
-      }
-
-      // Real API Call to persistent backend
       const result = await api.toggleFollow(animal.id, userId);
-      
-      // Reconcile exact state
-      if (result) {
-        setIsFollowing(result.isFollowing);
-        setAnimal(prev => prev ? { ...prev, followers: result.followerCount } : null);
+      if (!result) {
+        setIsFollowing(prevFollowing);
+        setAnimal({ ...animal, followers: prevFollowers });
+        return;
       }
+      setIsFollowing(result.isFollowing);
+      setAnimal(prev => prev ? { ...prev, followers: result.followerCount } : null);
     } catch (e) {
-      // Keep optimistic state locally so it works even if offline
-      console.warn("Follow backend sync deferred:", e);
+      setIsFollowing(prevFollowing);
+      setAnimal({ ...animal, followers: prevFollowers });
+      console.warn("Follow did not save:", e);
     } finally {
       setFollowLoading(false);
     }
@@ -116,10 +114,23 @@ export default function AnimalProfileScreen() {
     return num.toString();
   };
 
-  if (loading || !animal) {
+  if (loading) {
     return (
       <View style={[styles.container, { justifyContent: "center", alignItems: "center" }]}>
         <ActivityIndicator size="large" color="#06b6d4" />
+      </View>
+    );
+  }
+
+  if (!animal) {
+    return (
+      <View style={[styles.container, { justifyContent: "center", alignItems: "center", padding: 24 }]}>
+        <Text style={{ color: "#e2e8f0", fontSize: 16, textAlign: "center", marginBottom: 16 }}>
+          {loadError || "This profile could not be loaded."}
+        </Text>
+        <TouchableOpacity onPress={() => router.back()}>
+          <Text style={{ color: "#06b6d4", fontWeight: "700" }}>Go back</Text>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -228,7 +239,7 @@ export default function AnimalProfileScreen() {
                   pathname: "/(tabs)/message/[id]",
                   params: {
                     id: threadId,
-                    recipientId: animal.handlerId || "u_1",
+                    recipientId: animal.handlerId,
                     name: handlerTitle,
                     avatar: animal.avatar || "🐾",
                     animalId: animal.id,
@@ -238,6 +249,37 @@ export default function AnimalProfileScreen() {
             >
               <MessageCircle size={14} color="#ffffff" />
               <Text style={styles.messageBtnText}>Message Handler</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.messageBtn}
+              onPress={() => {
+                if (!user) {
+                  router.push({ pathname: "/auth", params: { mode: "signup" } });
+                  return;
+                }
+                const send = (reason: string) => {
+                  api.reportContent({
+                    targetType: "profile",
+                    targetId: String(animal.id),
+                    targetTitle: animal.name,
+                    reason,
+                  }).then(() => {
+                    Alert.alert("Report sent", "Thanks. We will review this profile.");
+                  }).catch((error: any) => {
+                    Alert.alert("Report failed", error?.message || "Could not send this report.");
+                  });
+                };
+                Alert.alert("Report this profile", "Choose a reason.", [
+                  { text: "Spam", onPress: () => send("Spam") },
+                  { text: "Harassment", onPress: () => send("Harassment") },
+                  { text: "Other", onPress: () => send("Other") },
+                  { text: "Cancel", style: "cancel" },
+                ]);
+              }}
+            >
+              <Flag size={14} color="#ffffff" />
+              <Text style={styles.messageBtnText}>Report</Text>
             </TouchableOpacity>
           </View>
         </View>

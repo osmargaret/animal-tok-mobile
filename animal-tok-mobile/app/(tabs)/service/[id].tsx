@@ -91,7 +91,7 @@ export default function ServiceDetailsScreen() {
   const {
     id,
     name = "Professional Pet Care",
-    price = "$45.00",
+    price = "",
     rating = "5.0",
     provider = "Verified Specialist",
     providerId,
@@ -245,7 +245,7 @@ export default function ServiceDetailsScreen() {
           <View style={styles.priceContainer}>
             <View>
               <Text style={styles.priceLabel}>Service Fee</Text>
-              <Text style={styles.price}>{price}</Text>
+              <Text style={styles.price}>{price || "Price unavailable"}</Text>
             </View>
             <View style={styles.modeBadge}>
               {mode === "virtual" ? (
@@ -472,7 +472,7 @@ export default function ServiceDetailsScreen() {
             activeOpacity={0.85}
           >
             <Calendar size={18} color="#ffffff" />
-            <Text style={styles.bookBtnText}>Book Appointment • {price}</Text>
+            <Text style={styles.bookBtnText}>{price ? `Book Appointment • ${price}` : "Book Appointment"}</Text>
           </TouchableOpacity>
         </View>
       )}

@@ -71,25 +71,26 @@ export default function MessageViewScreen() {
   }, [params.initialMessage]);
 
   useEffect(() => {
-    // 1. Fetch live thread history from backend
-    const fetchHistory = async () => {
-      setLoading(true);
+    let active = true;
 
-      // Load locally persisted messages first (instant, no network needed)
-      try {
-        const local = await AsyncStorage.getItem(threadKey(threadId));
-        if (local) {
-          const localMsgs: MessageBubble[] = JSON.parse(local);
-          if (Array.isArray(localMsgs) && localMsgs.length > 0) {
-            setMessages(localMsgs);
+    const fetchHistory = async (silent = false) => {
+      if (!silent) setLoading(true);
+
+      if (!silent) {
+        try {
+          const local = await AsyncStorage.getItem(threadKey(threadId));
+          if (active && local) {
+            const localMsgs: MessageBubble[] = JSON.parse(local);
+            if (Array.isArray(localMsgs) && localMsgs.length > 0) {
+              setMessages(localMsgs);
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
 
-      // Then try to fetch from server and merge
       try {
         const serverMsgs = await api.getThreadMessages(threadId);
-        if (Array.isArray(serverMsgs) && serverMsgs.length > 0) {
+        if (active && Array.isArray(serverMsgs) && serverMsgs.length > 0) {
           const mapped: MessageBubble[] = serverMsgs.map((m: any) => ({
             id: m.id,
             sender: m.senderId === currentUserId ? "me" : "them",
@@ -97,49 +98,69 @@ export default function MessageViewScreen() {
             time: m.timestamp || "Just now",
           }));
           setMessages(mapped);
-          // Persist server messages locally
           await AsyncStorage.setItem(threadKey(threadId), JSON.stringify(mapped)).catch(() => {});
         }
-        // If server returns empty, keep the locally loaded messages (don't wipe them)
       } catch (err) {
         console.warn("Failed to load message history from server, using local cache:", err);
       } finally {
-        setLoading(false);
+        if (active && !silent) setLoading(false);
       }
     };
-    fetchHistory();
 
-    // 2. Connect to real-time socket and join thread room
-    const socket = api.connectSocket(currentUserId);
-    if (socket) {
-      socket.emit("join_thread", threadId);
+    void fetchHistory(false);
 
-      const onNewMessage = (m: any) => {
-        if (m.threadId === threadId && m.senderId !== currentUserId) {
-          setMessages((prev) => {
-            const updated = [
-              ...prev,
-              {
-                id: m.id,
-                sender: "them" as const,
-                text: m.text,
-                time: m.timestamp || "Just now",
-              },
-            ];
-            // Persist incoming messages locally too
-            AsyncStorage.setItem(threadKey(threadId), JSON.stringify(updated)).catch(() => {});
-            return updated;
-          });
-        }
-      };
-
-      socket.on("new_message", onNewMessage);
-
+    if (currentUserId) {
+      api.connectSocket(currentUserId);
+    }
+    const socket = api.joinThreadRoom(threadId);
+    if (!socket) {
       return () => {
-        socket.emit("leave_thread", threadId);
-        socket.off("new_message", onNewMessage);
+        active = false;
+        api.leaveThreadRoom(threadId);
       };
     }
+
+    const handleConnect = () => {
+      void fetchHistory(true);
+    };
+
+    const onIncoming = (payload: any) => {
+      const m = payload?.message || payload;
+      if (!m || String(m.threadId || "") !== String(threadId)) return;
+      if (m.senderId && m.senderId === currentUserId) return;
+
+      setMessages((prev) => {
+        if (m.id && prev.some((existing) => String(existing.id) === String(m.id))) {
+          return prev;
+        }
+        const updated = [
+          ...prev,
+          {
+            id: String(m.id || `m_${Date.now()}`),
+            sender: "them" as const,
+            text: String(m.text || ""),
+            time: m.timestamp || "Just now",
+          },
+        ];
+        AsyncStorage.setItem(threadKey(threadId), JSON.stringify(updated)).catch(() => {});
+        return updated;
+      });
+      setTimeout(() => {
+        flatListRef.current?.scrollToEnd({ animated: true });
+      }, 60);
+    };
+
+    socket.on("connect", handleConnect);
+    socket.on("new_message", onIncoming);
+    socket.on("new_message_alert", onIncoming);
+
+    return () => {
+      active = false;
+      api.leaveThreadRoom(threadId);
+      socket.off("connect", handleConnect);
+      socket.off("new_message", onIncoming);
+      socket.off("new_message_alert", onIncoming);
+    };
   }, [threadId, currentUserId]);
 
   const handleSend = async () => {

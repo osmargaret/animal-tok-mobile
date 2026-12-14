@@ -155,18 +155,65 @@ export default function InboxScreen() {
     if (socket) {
       setIsConnected(socket.connected);
 
-      socket.on("connect", () => setIsConnected(true));
-      socket.on("disconnect", () => setIsConnected(false));
+      const handleConnect = () => {
+        setIsConnected(true);
+        void fetchThreads();
+      };
+      const handleDisconnect = () => setIsConnected(false);
 
-      // Listen for incoming message alerts to update inbox in real time
-      const handleIncoming = () => {
-        fetchThreads();
+      // Update visible thread order & preview immediately in memory, then sync with backend
+      const handleIncoming = (payload: any) => {
+        const msg = payload?.message || payload;
+        if (msg?.threadId) {
+          setThreads((prev) => {
+            const idx = prev.findIndex((t) => t.threadId === msg.threadId);
+            const fallbackName =
+              payload?.senderName || msg.senderName || msg.recipientName || "Pet Handler";
+            const fallbackAvatar = msg.senderAvatar || msg.recipientAvatar || "🐾";
+            const updatedItem: ThreadItem =
+              idx >= 0
+                ? {
+                    ...prev[idx],
+                    lastMessage: {
+                      id: String(msg.id || `m_${Date.now()}`),
+                      text: String(msg.text || ""),
+                      timestamp: msg.timestamp || "Just now",
+                      senderId: String(msg.senderId || ""),
+                    },
+                    unreadCount:
+                      msg.senderId !== currentUserId
+                        ? (prev[idx].unreadCount || 0) + 1
+                        : prev[idx].unreadCount || 0,
+                  }
+                : {
+                    threadId: String(msg.threadId),
+                    lastMessage: {
+                      id: String(msg.id || `m_${Date.now()}`),
+                      text: String(msg.text || ""),
+                      timestamp: msg.timestamp || "Just now",
+                      senderId: String(msg.senderId || ""),
+                    },
+                    participant: {
+                      id: String(msg.senderId !== currentUserId ? msg.senderId : msg.recipientId || ""),
+                      name: String(fallbackName),
+                      avatar: String(fallbackAvatar),
+                    },
+                    unreadCount: msg.senderId !== currentUserId ? 1 : 0,
+                  };
+            return [updatedItem, ...prev.filter((t) => t.threadId !== msg.threadId)];
+          });
+        }
+        void fetchThreads();
       };
 
+      socket.on("connect", handleConnect);
+      socket.on("disconnect", handleDisconnect);
       socket.on("new_message_alert", handleIncoming);
       socket.on("new_message", handleIncoming);
 
       return () => {
+        socket.off("connect", handleConnect);
+        socket.off("disconnect", handleDisconnect);
         socket.off("new_message_alert", handleIncoming);
         socket.off("new_message", handleIncoming);
       };

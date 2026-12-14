@@ -17,6 +17,8 @@ import {
   Linking,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import MediaThumbnail from "@/components/MediaThumbnail";
+import { getVideoThumbnailUrl } from "@/utils/mediaThumbnail";
 import {
   Search,
   TrendingUp,
@@ -613,8 +615,9 @@ export default function ExploreScreen() {
     const raw = String(ad?.mediaUrl || "").trim();
     const isVideoUrl = ad?.adType === "video" || /\.(mp4|mov|m4v|webm)(\?.*)?$/i.test(raw);
     const isAudioUrl = ad?.adType === "audio" || /\.(mp3|wav|m4a|aac)(\?.*)?$/i.test(raw);
-    if (isVideoUrl && raw.includes("/video/upload/")) {
-      return raw.replace(/\.(mp4|mov|m4v|webm)(\?.*)?$/i, ".jpg");
+    if (isVideoUrl) {
+      const derived = getVideoThumbnailUrl(raw, ad?.imageUrl || ad?.posterUrl);
+      if (derived) return derived;
     }
     if (isVideoUrl || isAudioUrl || !raw) {
       return (
@@ -1513,7 +1516,12 @@ export default function ExploreScreen() {
                     activeOpacity={0.85}
                   >
                     <View style={styles.uniformCardMediaBox}>
-                      <Image source={{ uri: post.posterUrl }} style={styles.productImage} resizeMode="cover" />
+                      <MediaThumbnail
+                        videoUrl={post.videoUrl}
+                        imageUrl={post.imageUrl}
+                        posterUrl={post.posterUrl}
+                        style={styles.productImage}
+                      />
                       <View style={styles.playOverlay}>
                         <Play size={11} color="#ffffff" fill="#ffffff" />
                         <Text style={styles.viewCount}>{post.likes} likes</Text>

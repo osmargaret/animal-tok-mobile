@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -12,6 +12,7 @@ import {
   Platform,
   Alert,
   Linking,
+  AppState,
 } from "react-native";
 import {
   X,
@@ -33,9 +34,10 @@ import {
   MessageSquare,
 } from "lucide-react-native";
 import { useRouter } from "expo-router";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as ExpoLinking from "expo-linking";
 import { ProductItem } from "@/data/marketData";
-import { api, getAuthHeaders, getBaseUrl } from "@/services/api";
+import { api } from "@/services/api";
+import { rememberPendingCheckout, reconcilePendingCheckouts, type CheckoutDraft } from "@/utils/checkout";
 
 interface BuyProductModalProps {
   visible: boolean;
@@ -102,8 +104,12 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
 
   // States
   const [submitting, setSubmitting] = useState(false);
+  const [awaitingPayment, setAwaitingPayment] = useState(false);
   const [orderComplete, setOrderComplete] = useState(false);
   const [confirmedOrderId, setConfirmedOrderId] = useState("");
+  const [confirmedTotal, setConfirmedTotal] = useState("");
+  const [confirmedCurrency, setConfirmedCurrency] = useState("USD");
+  const pendingRef = useRef("");
 
   useEffect(() => {
     if (product) {
@@ -113,6 +119,7 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
       setQuantity(1);
       setFulfillment(product.fulfillment === "pickup" ? "pickup" : "delivery");
       setOrderComplete(false);
+      setAwaitingPayment(false);
       setSubmitting(false);
     }
   }, [product]);
@@ -125,11 +132,16 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
     }
   }, [user]);
 
-  // Pricing
-  const rawNumeric = parseFloat((product.price || "0").replace(/[^0-9.]/g, "")) || 15;
-  const subtotal = rawNumeric * quantity;
-  const shippingFee = fulfillment === "delivery" ? 4.99 : 0;
-  const totalAmount = (subtotal + shippingFee).toFixed(2);
+  // Pricing comes from the listed product price. Shipping is not invented on the device.
+  const rawNumeric = parseFloat(String(product.price || "").replace(/[^0-9.]/g, ""));
+  const priceIsValid = Number.isFinite(rawNumeric) && rawNumeric > 0;
+  const subtotal = priceIsValid ? rawNumeric * quantity : 0;
+  const shippingFee = 0;
+  const totalAmount = subtotal.toFixed(2);
+  const isNairaPrice = String(product.price || "").includes("₦") || String((product as any).currency || "").toUpperCase() === "NGN";
+  const orderCurrency = isNairaPrice ? "NGN" : "USD";
+  const moneyLabel = (amount: string, currency = orderCurrency) =>
+    currency === "NGN" ? `₦${amount}` : `$${amount}`;
 
   const resetForm = () => {
     setSubmitting(false);
@@ -137,7 +149,58 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
     onClose();
   };
 
+  const markConfirmed = (order: CheckoutDraft) => {
+    setConfirmedOrderId(order.id);
+    setConfirmedTotal(order.total);
+    setConfirmedCurrency(order.currency || orderCurrency);
+    setAwaitingPayment(false);
+    setOrderComplete(true);
+    setSubmitting(false);
+    if (onSuccess) onSuccess(order);
+  };
+
+  const checkPayment = async (reference?: string) => {
+    const ref = reference || pendingRef.current;
+    if (!ref) return false;
+    setSubmitting(true);
+    try {
+      const { confirmed } = await reconcilePendingCheckouts();
+      const match = confirmed.find((order) => order.paymentReference === ref || order.id === ref);
+      if (match) {
+        markConfirmed(match);
+        return true;
+      }
+      return false;
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!visible) return;
+    const appSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active" && pendingRef.current) {
+        void checkPayment(pendingRef.current);
+      }
+    });
+    const urlSub = ExpoLinking.addEventListener("url", ({ url }) => {
+      if (!url) return;
+      const parsed = ExpoLinking.parse(url);
+      const refFromUrl = String(parsed?.queryParams?.reference || parsed?.queryParams?.trxref || "").trim();
+      const targetRef = refFromUrl || pendingRef.current;
+      if (targetRef) void checkPayment(targetRef);
+    });
+    return () => {
+      appSub.remove();
+      urlSub.remove();
+    };
+  }, [visible]);
+
   const handlePay = async () => {
+    if (!user?.id) {
+      alertMsg("Sign in required", "Sign in before paying for an order.");
+      return;
+    }
     if (!buyerName.trim()) {
       alertMsg("Required", "Please enter your full name.");
       return;
@@ -154,75 +217,79 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
       alertMsg("Email Required", "Please enter a valid email address to receive your payment confirmation.");
       return;
     }
+    if (!product.sellerId) {
+      alertMsg("Seller unavailable", "This product is missing a seller, so checkout cannot continue.");
+      return;
+    }
 
     setSubmitting(true);
-    const orderId = `ORD-${Date.now().toString(36).toUpperCase()}`;
-
-    const isNairaPrice = String(product.price || "").includes("₦") || String((product as any).currency || "").toUpperCase() === "NGN";
-    const orderCurrency = isNairaPrice ? "NGN" : "USD";
-
-    const orderData: any = {
-      id: orderId,
-      productId: product.id,
-      productName: product.name,
-      seller: product.seller,
-      sellerId: product.sellerId,
-      image: product.image,
-      type: selectedType,
-      size: selectedSize,
-      color: selectedColor,
-      quantity,
-      fulfillment,
-      deliveryAddress: fulfillment === "delivery" ? deliveryAddress : undefined,
-      deliveryNotes: fulfillment === "delivery" ? deliveryNotes : undefined,
-      pickupLocation: fulfillment === "pickup" ? (product.pickupAddress || "Official Pet Hub, Main Center") : undefined,
-      pickupTime: fulfillment === "pickup" ? (customPickupTime.trim() || pickupSlot) : undefined,
-      buyerName: buyerName.trim(),
-      buyerPhone: buyerPhone.trim(),
-      buyerEmail: buyerEmail.trim(),
-      unitPrice: product.price,
-      subtotal: subtotal.toFixed(2),
-      shippingFee: shippingFee.toFixed(2),
-      total: totalAmount,
-      currency: orderCurrency,
-      status: "pending_payment",
-      createdAt: new Date().toISOString(),
-    };
-
     try {
-      // Initialize Paystack payment via backend
-      const BASE = getBaseUrl().replace("/api", "");
-      const headers = await getAuthHeaders({ "Content-Type": "application/json" });
-      const paystackRes = await fetch(`${BASE}/api/payments/initialize`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          email: buyerEmail.trim(),
-          amount: parseFloat(totalAmount),
-          currency: orderCurrency,
-          metadata: {
-            orderId,
-            itemName: product.name,
-            buyerName: buyerName.trim(),
-            customerId: user?.id,
-          },
-        }),
+      const quote = await api.quoteProductCharge(String(product.id), quantity);
+      if (!quote) {
+        setSubmitting(false);
+        alertMsg("Price unavailable", "The server did not return a price for this product, so checkout was not started.");
+        return;
+      }
+      const chargedTotal = quote.amount.toFixed(2);
+      const orderId = `ORD-${Date.now().toString(36).toUpperCase()}`;
+      const orderData: CheckoutDraft = {
+        id: orderId,
+        productId: String(product.id),
+        productName: product.name,
+        seller: product.seller,
+        sellerId: quote.sellerId || product.sellerId,
+        image: product.image,
+        type: selectedType,
+        size: selectedSize,
+        color: selectedColor,
+        quantity,
+        fulfillment,
+        deliveryAddress: fulfillment === "delivery" ? deliveryAddress : undefined,
+        deliveryNotes: fulfillment === "delivery" ? deliveryNotes : undefined,
+        pickupLocation: fulfillment === "pickup" ? (product.pickupAddress || "") : undefined,
+        pickupTime: fulfillment === "pickup" ? (customPickupTime.trim() || pickupSlot) : undefined,
+        buyerId: user.id,
+        buyerName: buyerName.trim(),
+        buyerPhone: buyerPhone.trim(),
+        buyerEmail: buyerEmail.trim(),
+        buyerAvatar: user?.avatar,
+        unitPrice: String(quote.unitAmount),
+        subtotal: chargedTotal,
+        shippingFee: "0.00",
+        total: chargedTotal,
+        currency: quote.currency,
+        status: "awaiting_payment",
+        createdAt: new Date().toISOString(),
+      };
+
+      const callbackUrl = ExpoLinking.createURL("order-return", {
+        queryParams: { orderId },
+      });
+      const paystackData = await api.initializeProductPayment({
+        email: buyerEmail.trim(),
+        amount: quote.amount,
+        currency: quote.currency,
+        productId: String(product.id),
+        quantity,
+        fulfillment,
+        callbackUrl,
+        metadata: {
+          orderId,
+          itemName: product.name,
+          buyerName: buyerName.trim(),
+          customerId: user.id,
+        },
       });
 
-      const paystackData = await paystackRes.json();
-
-      if (paystackData?.data?.authorization_url) {
-        orderData.paymentReference = paystackData.data.reference || orderId;
-        await Linking.openURL(paystackData.data.authorization_url);
-        orderData.status = "pending_payment";
-        await finishOrder(orderData);
-      } else {
-        setSubmitting(false);
-        alertMsg(
-          "Payment Not Started",
-          paystackData?.error || paystackData?.message || "Unable to start Paystack checkout. Your order was not confirmed."
-        );
-      }
+      orderData.paymentReference = paystackData.reference || orderId;
+      pendingRef.current = orderData.paymentReference;
+      await rememberPendingCheckout({
+        reference: orderData.paymentReference,
+        order: orderData,
+      });
+      setAwaitingPayment(true);
+      setSubmitting(false);
+      await Linking.openURL(paystackData.authorizationUrl);
     } catch (err: any) {
       setSubmitting(false);
       alertMsg(
@@ -230,81 +297,6 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
         err?.message || "Could not reach payment server. Please check your connection and try again."
       );
     }
-  };
-
-  const finishOrder = async (orderData: any) => {
-    // Save to AsyncStorage
-    const existing = await AsyncStorage.getItem("animaltok_product_orders");
-    const ordersList = existing ? JSON.parse(existing) : [];
-    ordersList.unshift(orderData);
-    await AsyncStorage.setItem("animaltok_product_orders", JSON.stringify(ordersList));
-
-    // Auto-send confirmation message thread to seller
-    try {
-      const threadId = `order_${orderData.id}`;
-      const fulfillmentLine =
-        orderData.fulfillment === "pickup"
-          ? `📍  Pick Up: ${orderData.pickupTime || "TBD"} — ${orderData.pickupLocation || ""}`
-          : `🚚  Delivery to: ${orderData.deliveryAddress || ""}`;
-      const msgBody =
-        `🛍️ New Order — #${orderData.id}\n` +
-        `─────────────────────────\n` +
-        `📦  ${orderData.productName}\n` +
-        `🔖  Type: ${orderData.type}  •  Size: ${orderData.size}  •  Colour: ${orderData.color}\n` +
-        `🔢  Qty: ${orderData.quantity}  •  Total: $${orderData.total}\n` +
-        `${fulfillmentLine}\n` +
-        `─────────────────────────\n` +
-        `👤  Buyer: ${orderData.buyerName}\n` +
-        `📞  ${orderData.buyerPhone}` +
-        (orderData.buyerEmail ? `\n📧  ${orderData.buyerEmail}` : "") +
-        (orderData.deliveryNotes ? `\n📝  Notes: ${orderData.deliveryNotes}` : "");
-
-      const buyerId = user?.id || "u_buyer";
-      const sellerId = orderData.sellerId || "u_seller";
-      const buyerName = orderData.buyerName || user?.name || "Buyer";
-      const sellerName = orderData.seller || "Seller";
-
-      await api.sendMessage(
-        threadId,
-        msgBody,
-        buyerId,
-        sellerId,
-        buyerName,
-        user?.avatar || "🛒",
-        sellerName,
-        "🏪"
-      );
-
-      // Also persist thread locally so both sides can see it in Inbox
-      const localThreadKey = `animaltok_thread_${threadId}`;
-      const localMsg = {
-        id: `msg_${Date.now()}`,
-        sender: "me",
-        text: msgBody,
-        time: "Just now",
-        threadId,
-        senderId: buyerId,
-        senderName: buyerName,
-        senderAvatar: user?.avatar || "🛒",
-        recipientId: sellerId,
-        recipientName: sellerName,
-        createdAt: new Date().toISOString(),
-        isOrder: true,
-        orderId: orderData.id,
-      };
-      const existingThread = await AsyncStorage.getItem(localThreadKey);
-      const threadMsgs = existingThread ? JSON.parse(existingThread) : [];
-      threadMsgs.push(localMsg);
-      await AsyncStorage.setItem(localThreadKey, JSON.stringify(threadMsgs));
-    } catch (msgErr) {
-      console.warn("Auto-message after order failed (non-blocking):", msgErr);
-    }
-
-    setConfirmedOrderId(orderData.id);
-    setOrderComplete(true);
-    setSubmitting(false);
-
-    if (onSuccess) onSuccess(orderData);
   };
 
   const alertMsg = (title: string, msg: string) => {
@@ -323,12 +315,14 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
           <View style={styles.sheetHeader}>
             <View>
               <Text style={styles.sheetTitle}>
-                {orderComplete ? "Order Placed! 🎉" : "Order Product"}
+                {orderComplete ? "Payment confirmed" : awaitingPayment ? "Waiting for payment" : "Order Product"}
               </Text>
               <Text style={styles.sheetSub}>
                 {orderComplete
-                  ? "Thank you for your order"
-                  : `Select your preferences & checkout`}
+                  ? "Paystack has verified this payment"
+                  : awaitingPayment
+                  ? "This order is not placed until payment succeeds"
+                  : "Select your preferences and checkout"}
               </Text>
             </View>
             <TouchableOpacity onPress={resetForm} style={styles.closeBtn}>
@@ -342,12 +336,12 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
               <View style={styles.successIconWrap}>
                 <CheckCircle size={52} color="#10b981" />
               </View>
-              <Text style={styles.successHeadline}>Order Confirmed!</Text>
+              <Text style={styles.successHeadline}>Payment confirmed</Text>
               <Text style={styles.orderNumberText}>Reference: #{confirmedOrderId}</Text>
               <Text style={styles.successDesc}>
                 {fulfillment === "pickup"
-                  ? `Your order for "${product.name}" is scheduled for pick up on ${customPickupTime.trim() || pickupSlot}. The seller (${product.seller}) has been notified.`
-                  : `Your order for "${product.name}" will be delivered to "${deliveryAddress}". The seller (${product.seller}) has been notified.`}
+                  ? `Paystack confirmed payment for "${product.name}". Pick up: ${customPickupTime.trim() || pickupSlot}.`
+                  : `Paystack confirmed payment for "${product.name}". Delivery address: ${deliveryAddress}.`}
               </Text>
 
               <View style={styles.orderSummaryCard}>
@@ -364,7 +358,7 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
                 <View style={styles.summaryItemRow}>
                   <Text style={styles.summaryItemLabel}>Total Paid:</Text>
                   <Text style={[styles.summaryItemVal, { color: "#06b6d4", fontWeight: "800" }]}>
-                    ${totalAmount}
+                    {moneyLabel(confirmedTotal || totalAmount, confirmedCurrency)}
                   </Text>
                 </View>
               </View>
@@ -379,11 +373,11 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
                       pathname: "/(tabs)/message/[id]",
                       params: {
                         id: `order_${orderIdToOpen}`,
-                        recipientId: product.sellerId || "u_seller",
+                        recipientId: product.sellerId,
                         name: product.seller,
                         avatar: product.image || "https://images.unsplash.com/photo-1583337130417-3346a1be7dee?w=400&fit=crop",
                         itemTitle: product.name,
-                        itemPrice: `$${totalAmount}`,
+                        itemPrice: moneyLabel(confirmedTotal || totalAmount, confirmedCurrency),
                         itemType: "product",
                         itemImage: product.image,
                       },
@@ -397,6 +391,26 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
 
                 <TouchableOpacity style={styles.finishBtn} onPress={resetForm}>
                   <Text style={styles.finishBtnText}>Done</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : awaitingPayment ? (
+            <View style={styles.successBox}>
+              <ActivityIndicator size="large" color="#06b6d4" />
+              <Text style={styles.successHeadline}>Finish payment in Paystack</Text>
+              <Text style={styles.successDesc}>
+                The order is saved as unpaid until Paystack confirms it. Closing this screen does not place the order.
+              </Text>
+              <View style={styles.successActions}>
+                <TouchableOpacity
+                  style={styles.finishBtn}
+                  onPress={() => void checkPayment()}
+                  disabled={submitting}
+                >
+                  <Text style={styles.finishBtnText}>{submitting ? "Checking..." : "I've paid — check again"}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.chatBtn} onPress={resetForm}>
+                  <Text style={styles.chatBtnText}>Close</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -670,8 +684,8 @@ export const BuyProductModal: React.FC<BuyProductModalProps> = ({
                   <Text style={styles.summaryLabel}>
                     {fulfillment === "delivery" ? "Shipping Fee:" : "Pick Up:"}
                   </Text>
-                  <Text style={[styles.summaryVal, shippingFee === 0 && { color: "#10b981" }]}>
-                    {shippingFee === 0 ? "FREE" : `$${shippingFee.toFixed(2)}`}
+                  <Text style={[styles.summaryVal, { color: "#10b981" }]}>
+                    Not added here
                   </Text>
                 </View>
                 <View style={styles.summaryDivider} />

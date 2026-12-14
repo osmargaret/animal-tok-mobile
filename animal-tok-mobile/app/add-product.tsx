@@ -142,12 +142,30 @@ export default function AddProductScreen() {
       if (photoToUse && !photoToUse.startsWith("http")) {
         const folder = type === "product" ? "animaltok/products" : "animaltok/services";
         const uploaded = await uploadMedia(photoToUse, folder, "image");
-        if (uploaded) finalImage = uploaded;
+        if (!uploaded) {
+          Alert.alert("Upload failed", "The photo was not uploaded. Nothing was published.");
+          setIsPublishing(false);
+          return;
+        }
+        finalImage = uploaded;
       }
+
+      if (!user?.id) {
+        Alert.alert("Sign in required", "Sign in before publishing.");
+        setIsPublishing(false);
+        return;
+      }
+      const ownerId = user.id;
 
       // Format price cleanly with selected currency symbol (₦ or $)
       const currencySymbol = currency === "NGN" ? "₦" : "$";
-      const cleanNumeric = price.replace(/[^0-9.]/g, "") || "10";
+      const cleanNumeric = price.replace(/[^0-9.]/g, "");
+      const numericPrice = parseFloat(cleanNumeric);
+      if (!cleanNumeric || !Number.isFinite(numericPrice) || numericPrice <= 0) {
+        Alert.alert("Price required", "Enter a price greater than 0 before publishing.");
+        setIsPublishing(false);
+        return;
+      }
       const trimmedPrice = price.trim();
       const displayPrice =
         trimmedPrice.startsWith("₦") || trimmedPrice.startsWith("$")
@@ -160,7 +178,6 @@ export default function AddProductScreen() {
 
       // 2. POST to Backend
       const endpoint = type === "product" ? "/marketplace/products" : "/marketplace/services";
-      const ownerId = activeProfile?.id || user?.id || "u_1";
       const sellerDisplayName =
         (activeProfile?.type === "animal" ? activeProfile.name : null) ||
         (user as any)?.businessName ||
@@ -205,10 +222,13 @@ export default function AddProductScreen() {
           body: JSON.stringify(payload),
         });
         if (!res.ok) {
-          console.warn("Backend publish returned non-200, continuing with optimistic cache");
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || "Could not publish");
         }
-      } catch (err) {
-        console.warn("Backend post failed, saving locally:", err);
+      } catch (err: any) {
+        Alert.alert("Could not publish", err?.message || "Nothing was published.");
+        setIsPublishing(false);
+        return;
       }
 
       // 3. Update memory data structures

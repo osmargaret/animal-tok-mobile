@@ -10,10 +10,11 @@ import {
   useWindowDimensions,
   Platform,
   Share,
+  Alert,
 } from "react-native";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { Audio } from "expo-av";
-import { Heart, MessageCircle, Share2, Music, Play, Volume2, VolumeX, Sparkles, Bookmark } from "lucide-react-native";
+import { Heart, MessageCircle, Share2, Music, Play, Volume2, VolumeX, Sparkles, Bookmark, Flag } from "lucide-react-native";
 import Svg, { Defs, LinearGradient, Stop, Rect } from "react-native-svg";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useRouter } from "expo-router";
@@ -24,11 +25,15 @@ import { formatRelativeTime } from "@/utils/timeAgo";
 import { getFilterById } from "@/data/filters";
 import { isPostSavedForProfile, toggleSavedPostForProfile } from "@/utils/savedPosts";
 import {
+  claimActiveMediaOwner,
   ensureForegroundAudioMode,
   isAppForeground,
+  pauseVideoSafely,
   registerFeedSound,
+  registerVideoPlayer,
   subscribeAppForeground,
   unloadSoundSafely,
+  unregisterVideoPlayer,
 } from "@/utils/audioSession";
 
 interface VideoPostProps {
@@ -70,6 +75,7 @@ export default function VideoPost({
   }, []);
 
   const effectiveActive = isActive && appActive;
+  const mediaOwnerId = `post_${String(post.id)}`;
 
   // Sync real-time post stats when post changes & check saved state
   useEffect(() => {
@@ -106,13 +112,19 @@ export default function VideoPost({
   });
 
   useEffect(() => {
+    if (!isVideo || !player) return;
+    registerVideoPlayer(mediaOwnerId, player);
+    return () => {
+      pauseVideoSafely(player);
+      unregisterVideoPlayer(mediaOwnerId, player);
+    };
+  }, [mediaOwnerId, player, isVideo]);
+
+  useEffect(() => {
     setIsPlaying(effectiveActive);
     if (!effectiveActive) {
       if (isVideo && player) {
-        try {
-          player.pause();
-          player.muted = true;
-        } catch (e) {}
+        pauseVideoSafely(player);
       }
       if (webAudioRef.current) {
         try {
@@ -127,6 +139,7 @@ export default function VideoPost({
         } catch (e) {}
       }
     } else {
+      claimActiveMediaOwner(mediaOwnerId);
       if (isVideo && player) {
         try {
           player.muted = isMuted || !!post.audioUrl;
@@ -144,7 +157,12 @@ export default function VideoPost({
         } catch (e) {}
       }
     }
-  }, [effectiveActive, isActive, isVideo, player, isMuted, post.audioUrl]);
+    return () => {
+      if (isVideo && player) {
+        pauseVideoSafely(player);
+      }
+    };
+  }, [effectiveActive, isActive, isVideo, player, isMuted, post.audioUrl, mediaOwnerId]);
 
   useEffect(() => {
     if (player && isVideo) {
@@ -220,12 +238,13 @@ export default function VideoPost({
             await unloadSoundSafely(sound);
             return;
           }
-          registerFeedSound(sound);
+          registerFeedSound(sound, mediaOwnerId);
           nativeSoundRef.current = sound;
           loadedAudioUrlRef.current = post.audioUrl;
         }
 
         if (!isCancelled && audioLoadTokenRef.current === myToken && isAppForeground()) {
+          claimActiveMediaOwner(mediaOwnerId);
           await nativeSoundRef.current.setIsMutedAsync(false).catch(() => {});
           await nativeSoundRef.current.playAsync().catch(() => {});
         }
@@ -329,6 +348,31 @@ export default function VideoPost({
       isMounted = false;
     };
   }, [post?.id, activeProfile?.id, user?.id]);
+
+  const handleReport = () => {
+    if (!user) {
+      onAuthPrompt?.();
+      return;
+    }
+    const send = (reason: string) => {
+      api.reportContent({
+        targetType: "post",
+        targetId: String(post.id),
+        targetTitle: post.caption || post.username || "Post",
+        reason,
+      }).then(() => {
+        Alert.alert("Report sent", "Thanks. We will review this post.");
+      }).catch((error: any) => {
+        Alert.alert("Report failed", error?.message || "Could not send this report.");
+      });
+    };
+    Alert.alert("Report this post", "Choose a reason.", [
+      { text: "Spam", onPress: () => send("Spam") },
+      { text: "Harassment", onPress: () => send("Harassment") },
+      { text: "Other", onPress: () => send("Other") },
+      { text: "Cancel", style: "cancel" },
+    ]);
+  };
 
   const handleLike = async () => {
     if (!user && onAuthPrompt) {
@@ -644,6 +688,13 @@ export default function VideoPost({
             />
           </View>
           <Text style={styles.actionText}>{sharesCount}</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.actionItem} onPress={handleReport} activeOpacity={0.75}>
+          <View style={styles.actionIconCircle}>
+            <Flag size={20} color="#06b6d4" strokeWidth={2.6} />
+          </View>
+          <Text style={styles.actionText}>Report</Text>
         </TouchableOpacity>
 
         {/* Save / Bookmark Button */}

@@ -3,6 +3,7 @@ import React, { useEffect } from "react";
 import { Stack, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { registerForPushNotificationsAsync, setupNotificationListeners } from "@/services/notifications";
@@ -53,8 +54,10 @@ function NotificationInitializer() {
   const router = useRouter();
 
   useEffect(() => {
-    // Register push token when user logs in or on app launch
-    void registerForPushNotificationsAsync(user?.id).catch(() => {});
+    // Delay push token permission/registration briefly so Android cold-start UI mounts smoothly first
+    const timer = setTimeout(() => {
+      void registerForPushNotificationsAsync(user?.id).catch(() => {});
+    }, 1200);
 
     // Handle user tapping on a notification
     let cleanup = () => {};
@@ -72,6 +75,7 @@ function NotificationInitializer() {
     }
 
     return () => {
+      clearTimeout(timer);
       cleanup();
     };
   }, [user?.id]);
@@ -82,16 +86,17 @@ function NotificationInitializer() {
 export default function RootLayout() {
   useEffect(() => {
     // Configure native audio for foreground-only playback and attach AppState stop guard from boot
-    void ensureForegroundAudioMode();
+    void ensureForegroundAudioMode().catch(() => {});
     return subscribeAppForeground(() => {});
   }, []);
 
   return (
-    <StartupErrorBoundary>
-      <QueryClientProvider client={queryClient}>
-        <AuthProvider>
-          <NotificationInitializer />
-          <SafeAreaProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <StartupErrorBoundary>
+        <QueryClientProvider client={queryClient}>
+          <AuthProvider>
+            <NotificationInitializer />
+            <SafeAreaProvider>
             <StatusBar style="light" backgroundColor="#0d1117" />
             <View style={styles.container}>
               <Stack
@@ -138,10 +143,11 @@ export default function RootLayout() {
                 />
               </Stack>
             </View>
-          </SafeAreaProvider>
-        </AuthProvider>
-      </QueryClientProvider>
-    </StartupErrorBoundary>
+            </SafeAreaProvider>
+          </AuthProvider>
+        </QueryClientProvider>
+      </StartupErrorBoundary>
+    </GestureHandlerRootView>
   );
 }
 

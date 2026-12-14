@@ -61,7 +61,6 @@
     "autoprefixer": "^10.4.21",
     "eslint": "^10.16.0",
     "postcss": "^8.5.6",
-    "react-native-worklets-core": "^1.6.3",
     "tailwindcss": "3.3.2",
     "typescript": "~5.3.3",
     "typescript-eslint": "^8.75.0"

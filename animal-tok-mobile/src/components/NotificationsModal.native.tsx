@@ -67,7 +67,7 @@ export default function NotificationsModal({ visible, onClose }: NotificationsMo
 
     return () => {
       socket.off("new_notification", handleNewNotif);
-      socket.off("notifications_cleared");
+      socket.off("notifications_cleared", fetchNotifs);
     };
   }, [currentUserId]);
 

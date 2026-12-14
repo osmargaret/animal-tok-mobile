@@ -105,7 +105,7 @@ export default function ProductDetailsModal() {
 
           <View style={styles.priceContainer}>
             <View>
-              <Text style={styles.price}>{price}</Text>
+              <Text style={styles.price}>{price || "Price unavailable"}</Text>
               <Text style={styles.stockStatus}>In Stock</Text>
             </View>
             {isOwner && (
@@ -165,7 +165,7 @@ export default function ProductDetailsModal() {
         product={{
           id: id || "prod_1",
           name: name || "Pet Product",
-          price: price || "$19.99",
+          price: price || "",
           rating: rating || "5.0",
           seller: seller || "Verified Seller",
           image: image || "",

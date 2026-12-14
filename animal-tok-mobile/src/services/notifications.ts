@@ -4,14 +4,18 @@ import * as Notifications from "expo-notifications";
 import Constants from "expo-constants";
 import { api } from "./api";
 
-// Configure foreground notification presentation
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-  }),
-});
+// Configure foreground notification presentation safely on boot
+try {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowAlert: true,
+      shouldPlaySound: true,
+      shouldSetBadge: true,
+    }),
+  });
+} catch (error) {
+  console.warn("Notification handler setup skipped:", error);
+}
 
 /**
  * Request notification permissions and register the Expo Push Token with the backend
@@ -58,7 +62,6 @@ export async function registerForPushNotificationsAsync(userId?: string): Promis
       projectId ? { projectId } : undefined
     );
     token = tokenData.data;
-    console.log("📲 Expo Push Token acquired:", token);
 
     // Register token with backend if userId is available
     if (userId && token) {
