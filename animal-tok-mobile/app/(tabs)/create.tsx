@@ -15,7 +15,7 @@ import {
   StatusBar,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useVideoPlayer, VideoView } from "expo-video";
+import { Video, ResizeMode, type AVPlaybackStatus } from "expo-av";
 import {
   Camera,
   Image as ImageIcon,
@@ -188,83 +188,131 @@ class VideoErrorBoundary extends React.Component<
 function NativeVideoPlayerContent({
   uri,
   playbackSpeed,
+  trimStart,
+  trimEnd,
   isMuted,
   isActive = true,
+  seekTime,
   onDurationLoaded,
+  onCurrentTimeChange,
   onError,
 }: {
   uri: string;
   playbackSpeed: number;
+  trimStart: number;
+  trimEnd: number;
   isMuted: boolean;
   isActive?: boolean;
+  seekTime?: number | null;
   onDurationLoaded?: (dur: number) => void;
+  onCurrentTimeChange?: (cur: number) => void;
   onError?: () => void;
 }) {
-  const player = useVideoPlayer({ uri }, (p) => {
-    p.loop = true;
-    p.muted = isMuted;
-  });
+  const videoRef = useRef<Video | null>(null);
+  const reportedUriRef = useRef<string | null>(null);
+  const lastLoopSeekAtRef = useRef(0);
+  const trimStartRef = useRef(trimStart);
+  const trimEndRef = useRef(trimEnd);
+  trimStartRef.current = trimStart;
+  trimEndRef.current = trimEnd;
 
   useEffect(() => {
-    if (!player) return;
-    registerVideoPlayer("create_preview", player);
-    const sub = player.addListener?.("statusChange", (newStatus: string) => {
-      if (newStatus === "error") {
-        onError?.();
-        return;
-      }
-      if (newStatus === "readyToPlay") {
-        try {
-          if (player.duration && player.duration > 0) {
-            onDurationLoaded?.(player.duration);
-          }
-        } catch {}
-      }
-    });
-    return () => {
-      sub?.remove?.();
-      unregisterVideoPlayer("create_preview", player);
+    const adapter = {
+      play: () => {
+        void videoRef.current?.playAsync().catch(() => {});
+      },
+      pause: () => {
+        void videoRef.current?.pauseAsync().catch(() => {});
+      },
+      muted: isMuted,
     };
-  }, [player]);
-
-  useEffect(() => {
-    if (!player) return;
-    try {
-      if (isActive) {
-        claimActiveMediaOwner("create_preview");
-        player.muted = isMuted;
-        player.play();
-      } else {
-        pauseVideoSafely(player);
+    registerVideoPlayer("create_preview", adapter);
+    return () => {
+      unregisterVideoPlayer("create_preview", adapter);
+      const v = videoRef.current;
+      videoRef.current = null;
+      if (v) {
+        void v.stopAsync().catch(() => {});
+        void v.unloadAsync().catch(() => {});
       }
-    } catch {}
-  }, [player, isActive, isMuted]);
+    };
+  }, [uri]);
 
   useEffect(() => {
-    if (!player) return;
-    try {
-      player.muted = isMuted;
-    } catch {}
-  }, [player, isMuted]);
+    const v = videoRef.current;
+    if (!v) return;
+    if (isActive) {
+      claimActiveMediaOwner("create_preview");
+      void v.setIsMutedAsync(isMuted).catch(() => {});
+      void v.playAsync().catch(() => {});
+    } else {
+      void v.pauseAsync().catch(() => {});
+    }
+  }, [isActive, isMuted]);
 
   useEffect(() => {
-    if (!player) return;
-    try {
-      player.playbackRate = playbackSpeed;
-    } catch {}
-  }, [player, playbackSpeed]);
+    const v = videoRef.current;
+    if (!v) return;
+    void v.setRateAsync(playbackSpeed, true).catch(() => {});
+  }, [playbackSpeed]);
 
-  if (!player) {
-    return null;
-  }
+  useEffect(() => {
+    if (typeof seekTime !== "number" || !Number.isFinite(seekTime)) return;
+    const v = videoRef.current;
+    if (!v) return;
+    lastLoopSeekAtRef.current = Date.now();
+    void v.setPositionAsync(Math.max(0, Math.round(seekTime * 1000))).catch(() => {});
+  }, [seekTime]);
+
+  const handleStatusUpdate = (status: AVPlaybackStatus) => {
+    if (!status.isLoaded) {
+      if ("error" in status && status.error) {
+        onError?.();
+      }
+      return;
+    }
+
+    if (
+      reportedUriRef.current !== uri &&
+      typeof status.durationMillis === "number" &&
+      status.durationMillis > 0
+    ) {
+      reportedUriRef.current = uri;
+      onDurationLoaded?.(status.durationMillis / 1000);
+    }
+
+    if (typeof status.positionMillis === "number") {
+      const curSec = status.positionMillis / 1000;
+      onCurrentTimeChange?.(curSec);
+      const start = trimStartRef.current;
+      const end = trimEndRef.current;
+      if (
+        status.isPlaying &&
+        end > start + 0.3 &&
+        (curSec >= end || curSec < start - 0.3) &&
+        Date.now() - lastLoopSeekAtRef.current > 350
+      ) {
+        lastLoopSeekAtRef.current = Date.now();
+        void videoRef.current?.setPositionAsync(Math.max(0, Math.round(start * 1000))).catch(() => {});
+      }
+    }
+  };
 
   return (
-    <VideoView
-      player={player}
+    <Video
+      ref={videoRef}
+      source={{ uri }}
       style={StyleSheet.absoluteFillObject}
-      contentFit="cover"
-      nativeControls={false}
-      allowsFullscreen={false}
+      resizeMode={ResizeMode.COVER}
+      shouldPlay={isActive}
+      isLooping={true}
+      isMuted={isMuted}
+      rate={playbackSpeed}
+      shouldCorrectPitch={true}
+      useNativeControls={false}
+      progressUpdateIntervalMillis={150}
+      onPlaybackStatusUpdate={handleStatusUpdate}
+      onError={() => onError?.()}
     />
   );
 }
@@ -272,15 +320,23 @@ function NativeVideoPlayerContent({
 function NativeVideoPreview({
   uri,
   playbackSpeed,
+  trimStart,
+  trimEnd,
   isMuted,
   isActive = true,
+  seekTime,
   onDurationLoaded,
+  onCurrentTimeChange,
 }: {
   uri: string;
   playbackSpeed: number;
+  trimStart: number;
+  trimEnd: number;
   isMuted: boolean;
   isActive?: boolean;
+  seekTime?: number | null;
   onDurationLoaded?: (dur: number) => void;
+  onCurrentTimeChange?: (cur: number) => void;
 }) {
   const [loadError, setLoadError] = useState(false);
   const [isReady, setIsReady] = useState(false);
@@ -288,10 +344,9 @@ function NativeVideoPreview({
   useEffect(() => {
     setLoadError(false);
     setIsReady(false);
-    // Delay ExoPlayer creation until Android Camera2/CameraX finishes tearing down hardware codecs
     const timer = setTimeout(() => {
       setIsReady(true);
-    }, 650);
+    }, 450);
     return () => clearTimeout(timer);
   }, [uri]);
 
@@ -318,9 +373,13 @@ function NativeVideoPreview({
       key={uri}
       uri={uri}
       playbackSpeed={playbackSpeed}
+      trimStart={trimStart}
+      trimEnd={trimEnd}
       isMuted={isMuted}
       isActive={isActive}
+      seekTime={seekTime}
       onDurationLoaded={onDurationLoaded}
+      onCurrentTimeChange={onCurrentTimeChange}
       onError={() => setLoadError(true)}
     />
   );
@@ -436,9 +495,13 @@ function VideoPreviewPlayer({
       <NativeVideoPreview
         uri={uri}
         playbackSpeed={playbackSpeed}
+        trimStart={trimStart}
+        trimEnd={trimEnd}
         isMuted={isMuted}
         isActive={isActive}
+        seekTime={seekTime}
         onDurationLoaded={onDurationLoaded}
+        onCurrentTimeChange={onCurrentTimeChange}
       />
     </VideoErrorBoundary>
   );
@@ -563,7 +626,8 @@ function DraggableTrimScrubber({
   };
 
   const handleTrackPress = (evt: any) => {
-    const x = evt.nativeEvent.locationX;
+    const x = Number(evt?.nativeEvent?.locationX);
+    if (!Number.isFinite(x)) return;
     const ratio = Math.max(0, Math.min(1, x / widthRef.current));
     const targetTime = Math.round(ratio * durRef.current * 10) / 10;
     onSeekChange(targetTime);
@@ -893,9 +957,19 @@ export default function CreateScreen() {
     }
   };
 
+  const deleteCameraTimerRef = useRef<any>(null);
+
+  useEffect(() => {
+    return () => {
+      if (deleteCameraTimerRef.current) clearTimeout(deleteCameraTimerRef.current);
+    };
+  }, []);
+
   const handleDeleteMedia = () => {
+    if (deleteCameraTimerRef.current) clearTimeout(deleteCameraTimerRef.current);
     void stopAllMediaPlayback();
     setSoundModalVisible(false);
+    setCameraModalVisible(false);
     setMediaUri(null);
     setIsVideo(false);
     setSelectedSound(null);
@@ -906,7 +980,9 @@ export default function CreateScreen() {
     setVideoDuration(15);
     setIsMuted(false);
     setActiveTool("none");
-    setCameraModalVisible(true);
+    deleteCameraTimerRef.current = setTimeout(() => {
+      setCameraModalVisible(true);
+    }, 300);
   };
 
   // Direct Gallery Upload
@@ -1106,7 +1182,17 @@ export default function CreateScreen() {
     <View style={styles.container}>
       {/* Top Bar: Cancel | Add Sound | Pet Switcher */}
       <View style={[styles.topBar, { paddingTop: topSafeInset + 8 }]}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.topBarIconBtn}>
+        <TouchableOpacity
+          onPress={() => {
+            void stopAllMediaPlayback();
+            if (router.canGoBack()) {
+              router.back();
+            } else {
+              router.replace("/(tabs)/");
+            }
+          }}
+          style={styles.topBarIconBtn}
+        >
           <X size={22} color="#ffffff" />
         </TouchableOpacity>
 
