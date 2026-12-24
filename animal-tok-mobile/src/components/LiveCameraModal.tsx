@@ -56,6 +56,9 @@ export default function LiveCameraModal({
   const cameraRef = useRef<any>(null);
   const timerRef = useRef<any>(null);
   const countdownIntervalRef = useRef<any>(null);
+  const isMountedRef = useRef(true);
+  const isRecordingRef = useRef(false);
+  isRecordingRef.current = isRecording;
 
   // Web MediaRecorder references
   const webStreamRef = useRef<any>(null);
@@ -63,11 +66,32 @@ export default function LiveCameraModal({
   const chunksRef = useRef<any[]>([]);
 
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (timerRef.current) clearInterval(timerRef.current);
+      if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
+      if (webStreamRef.current) {
+        try {
+          webStreamRef.current.getTracks().forEach((track: any) => track.stop());
+        } catch {}
+        webStreamRef.current = null;
+      }
+      if (isRecordingRef.current) {
+        try {
+          cameraRef.current?.stopRecording?.();
+        } catch {}
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (visible) {
       setMode(initialMode);
       setRecordDuration(0);
       setIsRecording(false);
       setIsProcessing(false);
+      setIsFinalizing(false);
 
       if (!permission?.granted) {
         requestPermission();
@@ -75,19 +99,16 @@ export default function LiveCameraModal({
       if (!micPermission?.granted) {
         requestMicPermission();
       }
+    } else {
+      if (timerRef.current) clearInterval(timerRef.current);
+      if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
     }
   }, [visible, initialMode]);
 
   useEffect(() => {
     if (isRecording) {
       timerRef.current = setInterval(() => {
-        setRecordDuration((prev) => {
-          if (prev >= 60) {
-            handleStopRecording();
-            return 60;
-          }
-          return prev + 1;
-        });
+        setRecordDuration((prev) => (prev >= 60 ? 60 : prev + 1));
       }, 1000);
     } else {
       if (timerRef.current) clearInterval(timerRef.current);
@@ -98,6 +119,12 @@ export default function LiveCameraModal({
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, [isRecording]);
+
+  useEffect(() => {
+    if (isRecording && recordDuration >= 60) {
+      handleStopRecording();
+    }
+  }, [isRecording, recordDuration]);
 
   const toggleFacing = () => {
     const nextFacing = facing === "back" ? "front" : "back";
@@ -222,22 +249,28 @@ export default function LiveCameraModal({
       if (cameraRef.current.recordAsync) {
         const recordingPromise = cameraRef.current.recordAsync({ maxDuration: 60 });
         const video = await recordingPromise;
+        if (!isMountedRef.current) return;
         if (video?.uri) {
           setIsRecording(false);
+          setIsProcessing(false);
           setIsFinalizing(true);
-          // Wait 500ms so CameraView unmounts and Android releases the camera device completely
-          await new Promise((resolve) => setTimeout(resolve, 500));
-          setIsFinalizing(false);
+          // Unmount CameraView and let Android CameraX release hardware codecs before opening Studio
+          await new Promise((resolve) => setTimeout(resolve, 650));
+          if (!isMountedRef.current) return;
           onCapture(video.uri, true);
         } else {
           setIsRecording(false);
           setIsProcessing(false);
+          setIsFinalizing(false);
         }
       }
     } catch (err: any) {
       console.warn("Native recording error:", err);
-      setIsRecording(false);
-      setIsProcessing(false);
+      if (isMountedRef.current) {
+        setIsRecording(false);
+        setIsProcessing(false);
+        setIsFinalizing(false);
+      }
     }
   };
 
@@ -316,12 +349,15 @@ export default function LiveCameraModal({
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.All,
-        allowsEditing: true,
-        quality: 1,
+        allowsEditing: false,
+        quality: 0.9,
       });
       if (!result.canceled && result.assets[0]?.uri) {
         const asset = result.assets[0];
         const isVid = asset.type === "video" || !!asset.uri.match(/\.(mp4|mov|avi|webm)$/i);
+        setIsFinalizing(true);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        if (!isMountedRef.current) return;
         onCapture(asset.uri, isVid);
       }
     } catch (err) {
@@ -370,6 +406,7 @@ export default function LiveCameraModal({
               flash={flash}
               enableTorch={flash === "on"}
               mirror={facing === "front"}
+              videoQuality="720p"
               mode={mode === "video" ? "video" : "picture"}
             />
 

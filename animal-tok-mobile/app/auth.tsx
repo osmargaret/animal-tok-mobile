@@ -15,9 +15,33 @@ import {
   ActivityIndicator,
 } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
-import { PawPrint, Mail, Lock, User as UserIcon, Sparkles, X, KeyRound, CheckCircle2 } from "lucide-react-native";
+import { PawPrint, Mail, Lock, User as UserIcon, Sparkles, X, KeyRound, CheckCircle2, Eye, EyeOff } from "lucide-react-native";
 import { useAuth } from "@/contexts/AuthContext";
 import { api } from "@/services/api";
+
+function PasswordVisibilityToggle({
+  visible,
+  onToggle,
+}: {
+  visible: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <TouchableOpacity
+      onPress={onToggle}
+      style={styles.eyeToggleBtn}
+      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+      accessibilityRole="button"
+      accessibilityLabel={visible ? "Hide password" : "Show password"}
+    >
+      {visible ? (
+        <EyeOff size={18} color="#06b6d4" />
+      ) : (
+        <Eye size={18} color="#94a3b8" />
+      )}
+    </TouchableOpacity>
+  );
+}
 
 export default function AuthScreen() {
   const router = useRouter();
@@ -26,6 +50,7 @@ export default function AuthScreen() {
   const [mode, setMode] = useState<"login" | "signup">(params.mode === "signup" ? "signup" : "login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [name, setName] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -42,7 +67,9 @@ export default function AuthScreen() {
   const [resetEmail, setResetEmail] = useState("");
   const [resetOtp, setResetOtp] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [forgotLoading, setForgotLoading] = useState(false);
 
   React.useEffect(() => {
@@ -205,7 +232,9 @@ export default function AuthScreen() {
     setForgotStep(1);
     setResetOtp("");
     setNewPassword("");
+    setShowNewPassword(false);
     setConfirmPassword("");
+    setShowConfirmPassword(false);
   };
 
   return (
@@ -282,9 +311,15 @@ export default function AuthScreen() {
                 style={styles.input}
                 placeholder={mode === "signup" ? "Password (min 8 characters)" : "Password"}
                 placeholderTextColor="#64748b"
-                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry={!showPassword}
                 value={password}
                 onChangeText={setPassword}
+              />
+              <PasswordVisibilityToggle
+                visible={showPassword}
+                onToggle={() => setShowPassword((prev) => !prev)}
               />
             </View>
 
@@ -448,9 +483,15 @@ export default function AuthScreen() {
                     style={styles.modalInput}
                     placeholder="New password (min 6 chars)"
                     placeholderTextColor="#64748b"
-                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    secureTextEntry={!showNewPassword}
                     value={newPassword}
                     onChangeText={setNewPassword}
+                  />
+                  <PasswordVisibilityToggle
+                    visible={showNewPassword}
+                    onToggle={() => setShowNewPassword((prev) => !prev)}
                   />
                 </View>
                 <View style={styles.modalInputWrapper}>
@@ -459,9 +500,15 @@ export default function AuthScreen() {
                     style={styles.modalInput}
                     placeholder="Confirm new password"
                     placeholderTextColor="#64748b"
-                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    secureTextEntry={!showConfirmPassword}
                     value={confirmPassword}
                     onChangeText={setConfirmPassword}
+                  />
+                  <PasswordVisibilityToggle
+                    visible={showConfirmPassword}
+                    onToggle={() => setShowConfirmPassword((prev) => !prev)}
                   />
                 </View>
                 <TouchableOpacity
@@ -626,6 +673,12 @@ const styles = StyleSheet.create({
     color: "#ffffff",
     marginLeft: 8,
     fontSize: 13.5,
+  },
+  eyeToggleBtn: {
+    paddingLeft: 8,
+    paddingVertical: 4,
+    justifyContent: "center",
+    alignItems: "center",
   },
   forgotBtn: {
     alignSelf: "flex-end",

@@ -185,6 +185,90 @@ class VideoErrorBoundary extends React.Component<
   }
 }
 
+function NativeVideoPlayerContent({
+  uri,
+  playbackSpeed,
+  isMuted,
+  isActive = true,
+  onDurationLoaded,
+  onError,
+}: {
+  uri: string;
+  playbackSpeed: number;
+  isMuted: boolean;
+  isActive?: boolean;
+  onDurationLoaded?: (dur: number) => void;
+  onError?: () => void;
+}) {
+  const player = useVideoPlayer({ uri }, (p) => {
+    p.loop = true;
+    p.muted = isMuted;
+  });
+
+  useEffect(() => {
+    if (!player) return;
+    registerVideoPlayer("create_preview", player);
+    const sub = player.addListener?.("statusChange", (newStatus: string) => {
+      if (newStatus === "error") {
+        onError?.();
+        return;
+      }
+      if (newStatus === "readyToPlay") {
+        try {
+          if (player.duration && player.duration > 0) {
+            onDurationLoaded?.(player.duration);
+          }
+        } catch {}
+      }
+    });
+    return () => {
+      sub?.remove?.();
+      unregisterVideoPlayer("create_preview", player);
+    };
+  }, [player]);
+
+  useEffect(() => {
+    if (!player) return;
+    try {
+      if (isActive) {
+        claimActiveMediaOwner("create_preview");
+        player.muted = isMuted;
+        player.play();
+      } else {
+        pauseVideoSafely(player);
+      }
+    } catch {}
+  }, [player, isActive, isMuted]);
+
+  useEffect(() => {
+    if (!player) return;
+    try {
+      player.muted = isMuted;
+    } catch {}
+  }, [player, isMuted]);
+
+  useEffect(() => {
+    if (!player) return;
+    try {
+      player.playbackRate = playbackSpeed;
+    } catch {}
+  }, [player, playbackSpeed]);
+
+  if (!player) {
+    return null;
+  }
+
+  return (
+    <VideoView
+      player={player}
+      style={StyleSheet.absoluteFillObject}
+      contentFit="cover"
+      nativeControls={false}
+      allowsFullscreen={false}
+    />
+  );
+}
+
 function NativeVideoPreview({
   uri,
   playbackSpeed,
@@ -202,69 +286,25 @@ function NativeVideoPreview({
   const [isReady, setIsReady] = useState(false);
 
   useEffect(() => {
-    // Delay video decoding 450ms so Android Camera2 HAL & MediaRecorder release all hardware resources cleanly
+    setLoadError(false);
+    setIsReady(false);
+    // Delay ExoPlayer creation until Android Camera2/CameraX finishes tearing down hardware codecs
     const timer = setTimeout(() => {
       setIsReady(true);
-    }, 450);
+    }, 650);
     return () => clearTimeout(timer);
   }, [uri]);
 
-  // Do not initialize ExoPlayer with file URI until camera pipeline has completely released
-  const videoSource = isReady && uri ? { uri } : null;
-  const player = useVideoPlayer(videoSource, (p) => {
-    p.loop = true;
-    p.muted = isMuted;
-  });
+  if (loadError) {
+    return (
+      <View style={[StyleSheet.absoluteFillObject, { backgroundColor: "#083344", alignItems: "center", justifyContent: "center" }]}>
+        <Text style={{ fontSize: 36, marginBottom: 8 }}>🎬</Text>
+        <Text style={{ color: "#ffffff", fontSize: 13, fontWeight: "700" }}>Video Ready for Editing</Text>
+      </View>
+    );
+  }
 
-  useEffect(() => {
-    if (!player || !isReady) return;
-    registerVideoPlayer("create_preview", player);
-    return () => {
-      pauseVideoSafely(player);
-      unregisterVideoPlayer("create_preview", player);
-    };
-  }, [player, isReady]);
-
-  useEffect(() => {
-    if (player && isReady) {
-      try {
-        if (isActive) {
-          claimActiveMediaOwner("create_preview");
-          player.muted = isMuted;
-          player.play();
-        } else {
-          pauseVideoSafely(player);
-        }
-      } catch (e) {}
-    }
-    return () => {
-      if (player) pauseVideoSafely(player);
-    };
-  }, [player, isReady, isActive, isMuted]);
-
-  useEffect(() => {
-    if (player && isReady) {
-      try {
-        player.muted = isMuted;
-      } catch (e) {}
-    }
-  }, [player, isMuted, isReady]);
-
-  useEffect(() => {
-    if (player && isReady) {
-      try {
-        player.playbackRate = playbackSpeed;
-      } catch (e) {}
-    }
-  }, [player, playbackSpeed, isReady]);
-
-  useEffect(() => {
-    if (player && player.duration) {
-      onDurationLoaded?.(player.duration);
-    }
-  }, [player?.duration]);
-
-  if (loadError || !player || !isReady) {
+  if (!isReady || !uri) {
     return (
       <View style={[StyleSheet.absoluteFillObject, { backgroundColor: "#083344", alignItems: "center", justifyContent: "center" }]}>
         <ActivityIndicator size="large" color="#06b6d4" />
@@ -274,11 +314,14 @@ function NativeVideoPreview({
   }
 
   return (
-    <VideoView
-      player={player}
-      style={StyleSheet.absoluteFillObject}
-      contentFit="cover"
-      nativeControls={false}
+    <NativeVideoPlayerContent
+      key={uri}
+      uri={uri}
+      playbackSpeed={playbackSpeed}
+      isMuted={isMuted}
+      isActive={isActive}
+      onDurationLoaded={onDurationLoaded}
+      onError={() => setLoadError(true)}
     />
   );
 }
@@ -800,16 +843,20 @@ export default function CreateScreen() {
     return true;
   };
 
+  const mediaUriRef = useRef<string | null>(null);
+  mediaUriRef.current = mediaUri;
+
   // Automatically open the camera viewfinder when the user enters the create tab,
-  // and guarantee any preview sound/video stops immediately when leaving the tab
+  // and guarantee any preview sound/video/camera stops cleanly when leaving the tab
   useFocusEffect(
     React.useCallback(() => {
       setIsScreenFocused(true);
-      if (!mediaUri) {
+      if (!mediaUriRef.current) {
         setCameraModalVisible(true);
       }
       return () => {
         setIsScreenFocused(false);
+        setCameraModalVisible(false);
         setSoundModalVisible(false);
         void stopAllMediaPlayback();
         if (bgAudioRef.current) {
@@ -819,7 +866,7 @@ export default function CreateScreen() {
           bgAudioRef.current = null;
         }
       };
-    }, [mediaUri])
+    }, [])
   );
 
   const handleCapture = (uri: string, isVid: boolean) => {
@@ -868,8 +915,8 @@ export default function CreateScreen() {
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.All,
-        allowsEditing: true,
-        quality: 1,
+        allowsEditing: false,
+        quality: 0.9,
       });
       if (!result.canceled && result.assets[0]?.uri) {
         const asset = result.assets[0];
@@ -907,14 +954,14 @@ export default function CreateScreen() {
     setIsPublishing(true);
 
     try {
-      // 1. Upload media to backend / Cloudinary with 60-second safety timeout for large videos
+      // 1. Upload media to backend / Cloudinary with 120-second safety timeout for large videos
       let finalMediaUrl = "";
       const uploadPromise = uploadMedia(
         mediaUri,
         "animaltok/posts",
         isVideo ? "video" : "image"
       );
-      const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 60000));
+      const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 120000));
       const cloudinaryUrl = await Promise.race([uploadPromise, timeoutPromise]);
       if (!cloudinaryUrl || !/^https?:\/\//i.test(cloudinaryUrl)) {
         Alert.alert("Upload failed", "The photo or video did not finish uploading. Nothing was posted.");
@@ -954,6 +1001,7 @@ export default function CreateScreen() {
       }
 
       setSoundModalVisible(false);
+      setCameraModalVisible(false);
       await stopAllMediaPlayback();
       if (bgAudioRef.current) { bgAudioRef.current.pause(); bgAudioRef.current = null; }
       setMediaUri(null);
@@ -1039,12 +1087,12 @@ export default function CreateScreen() {
     );
   }
 
-  // When entering Create without media, immediately render the Camera viewfinder (no flashing form)
+  // When entering Create without media, render the Camera viewfinder only while Create tab is focused
   if (!mediaUri) {
     return (
       <View style={[styles.container, { backgroundColor: "#000000" }]}>
         <LiveCameraModal
-          visible={true}
+          visible={isScreenFocused && cameraModalVisible}
           initialMode={cameraMode}
           onClose={handleCloseCamera}
           onCapture={handleCapture}
